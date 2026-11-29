@@ -1,122 +1,172 @@
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Top picks - 1X2 Predictor</title>
-<style>
-  body{font:13px/1.45 system-ui,sans-serif;max-width:1500px;margin:24px auto;padding:0 12px;color:#222}
-  h1{font-size:20px} h2{font-size:15px;margin-top:22px}
-  a{color:#1464b4}
-  .row{display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;align-items:center}
-  input,button,select{padding:5px 8px;font:inherit}
-  button{cursor:pointer}
-  table{border-collapse:collapse;width:100%;margin-top:8px}
-  th,td{border-bottom:1px solid #ddd;padding:5px 8px;text-align:right;white-space:nowrap}
-  th:nth-child(-n+5),td:nth-child(-n+5){text-align:left}
-  .err{color:#b00020} .muted{color:#666} .pos{color:#0a7a20;font-weight:700}
-  .neg{color:#a00} .track{color:#999} .wrap{overflow-x:auto}
-</style>
-</head>
-<body>
-<h1>Top picks <span class="muted">(best option per match, ranked by edge)</span></h1>
-<p><a href="/">&larr; Predictor</a> &middot; <a href="/fixtures">Live fixtures</a> &middot;
-   <a href="/match">Value finder</a> &middot; <a href="/picks">Pick log &amp; CLV</a></p>
+{% extends "base.html" %}
+{% set active = 'top' %}
+{% block title %}Top picks - 1X2 Predictor{% endblock %}
+{% block width %}w-wide{% endblock %}
 
-<form method="get" action="/top" class="row">
-  <label for="date">Date</label>
-  <input type="date" id="date" name="date" value="{{ day }}" required>
-  <label for="max_n">Matches (max 50)</label>
-  <input type="number" id="max_n" name="max_n" value="{{ max_n }}" min="1" max="50" style="width:70px">
-  <label for="min_fair" title="Ignore markets whose model fair odds are below this price">Min fair odds</label>
-  <input type="number" id="min_fair" name="min_fair" value="{{ min_fair }}" min="1.01" max="3" step="any" style="width:75px">
-  <label for="min_edge" title="Conservative edge required for a BET (percentage points)">Min edge (pp)</label>
-  <input type="number" id="min_edge" name="min_edge" value="{{ (min_edge*100)|round(1) }}" min="-50" max="50" step="any" style="width:70px">
-  <label for="min_price" title="Minimum taken price for a BET">Min price</label>
-  <input type="number" id="min_price" name="min_price" value="{{ min_price }}" min="1.01" max="5" step="any" style="width:70px">
-  <label for="bankroll" title="Scenario bankroll only: nothing is stored or sent anywhere">Bankroll</label>
-  <input type="number" id="bankroll" name="bankroll" value="{{ bankroll }}" min="100" max="1000000" step="any" style="width:90px">
-  <label for="rank_by">Order by</label>
-  <select id="rank_by" name="rank_by">
-    <option value="edge" {{ 'selected' if rank_by == 'edge' }}>Edge</option>
-    <option value="probability" {{ 'selected' if rank_by == 'probability' }}>Probability</option>
-  </select>
-  <button><b>Rank matches</b></button>
-  <span class="muted">{{ available }} eligible &middot; odds fetched only for {{ rows|length }}</span>
-</form>
+{% block styles %}
+<style>
+  .filters .field input{width:100px}
+  .filters .field input[type=date]{width:auto}
+  .filters .field select{width:130px}
+  .rank-table td{white-space:nowrap}
+  .rank-table td.reason{white-space:normal;min-width:180px;max-width:280px;font-size:12.5px}
+  .rank-table .rank{color:var(--muted);font-weight:600}
+  tr.track>td{background:repeating-linear-gradient(135deg,transparent 0 8px,rgba(96,112,138,.035) 8px 16px)}
+  .legend{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;font-size:12.5px;color:var(--muted)}
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <h1>Top picks <span class="muted">(best option per match, ranked by edge)</span></h1>
+  <p class="lead">One selection per match. <b>BET</b> rows pass every gate; <b>TRACK</b> rows are logged for
+    closing-line value but excluded from performance. Corners and cards are not ranked here until validated.</p>
+</div>
+
+<section class="card" aria-label="Ranking controls">
+  <form method="get" action="/top" class="toolbar filters">
+    <div class="field">
+      <label for="date">Date</label>
+      <input type="date" id="date" name="date" value="{{ day }}" required>
+    </div>
+    <div class="field">
+      <label for="max_n">Matches (max 50)</label>
+      <input type="number" id="max_n" name="max_n" value="{{ max_n }}" min="1" max="50">
+    </div>
+    <div class="field">
+      <label for="min_fair" title="Ignore markets whose model fair odds are below this price">Min fair odds</label>
+      <input type="number" id="min_fair" name="min_fair" value="{{ min_fair }}" min="1.01" max="3" step="any">
+    </div>
+    <div class="field">
+      <label for="min_edge" title="Conservative edge required for a BET (percentage points)">Min edge (pp)</label>
+      <input type="number" id="min_edge" name="min_edge" value="{{ (min_edge*100)|round(1) }}" min="-50" max="50" step="any">
+    </div>
+    <div class="field">
+      <label for="min_price" title="Minimum taken price for a BET">Min price</label>
+      <input type="number" id="min_price" name="min_price" value="{{ min_price }}" min="1.01" max="5" step="any">
+    </div>
+    <div class="field">
+      <label for="bankroll" title="Scenario bankroll only: nothing is stored or sent anywhere">Bankroll</label>
+      <input type="number" id="bankroll" name="bankroll" value="{{ bankroll }}" min="100" max="1000000" step="any">
+    </div>
+    <div class="field">
+      <label for="rank_by">Order by</label>
+      <select id="rank_by" name="rank_by">
+        <option value="edge" {{ 'selected' if rank_by == 'edge' }}>Edge</option>
+        <option value="probability" {{ 'selected' if rank_by == 'probability' }}>Probability</option>
+      </select>
+    </div>
+    <button class="primary">Rank matches</button>
+    <span class="grow"></span>
+    <span class="chip">{{ available }} eligible &middot; odds fetched only for {{ rows|length }}</span>
+  </form>
+  <p class="muted small" style="margin:10px 0 0">A cold run can take a while: the free API plan is paced, and results are cached for an hour.</p>
+</section>
 
 {% if errors %}
 <p class="err">{{ errors|length }} issue(s): {{ errors[0] }}{% if errors|length > 1 %} (+{{ errors|length - 1 }} more){% endif %}</p>
 {% endif %}
 {% if unpriced %}
-<p class="muted">{{ unpriced }} match(es) had no cached odds while the provider daily limit was active; they cannot pass the BET gate.</p>
+<p class="banner info">{{ unpriced }} match(es) had no cached odds while the provider daily limit was active; they cannot pass the BET gate.</p>
 {% endif %}
 
 {% if rows %}
+<section class="card" aria-labelledby="rank-h">
+  <div class="card-head">
+    <h2 id="rank-h">Ranked shortlist</h2>
+    <span class="chip chip-good"><span class="dot"></span>{{ rows|rejectattr('no_bet')|list|length }} BET</span>
+    <span class="chip chip-muted">{{ rows|selectattr('no_bet')|list|length }} TRACK</span>
+    <span class="spacer"></span>
+    <div class="legend">
+      <span><span class="pill pill-bet">BET</span> passes every gate</span>
+      <span><span class="pill pill-track">TRACK</span> logged for CLV only</span>
+    </div>
+  </div>
 <div class="wrap">
-<table>
+<table class="rank-table">
+  <thead>
   <tr><th>#</th><th>Time</th><th>League</th><th>Match</th><th>Best option</th>
-      <th>Probability</th><th>Model fair</th><th>Best odds</th><th>EV</th>
-      <th>Edge</th><th>Mkt fair p</th><th>Base p</th><th>Book</th><th>Margin</th>
-      <th>Decision</th><th>Reason</th><th>Stake %</th><th></th></tr>
+      <th class="num">Probability</th><th class="num">Model fair</th><th class="num">Best odds</th><th class="num">EV</th>
+      <th class="num">Edge</th><th class="num">Mkt fair p</th><th class="num">Base p</th><th>Book</th><th class="num">Margin</th>
+      <th>Decision</th><th>Reason</th><th class="num">Stake %</th><th></th></tr>
+  </thead>
+  <tbody>
   {% for r in rows %}
   <tr class="{{ 'track' if r.no_bet else '' }}">
-    <td>{{ loop.index }}</td><td>{{ r.time }}</td><td>{{ r.league }}</td>
-    <td>{{ r.home }} vs {{ r.away }}</td>
-    <td><b>{{ r.label }}</b> <span class="muted">({{ r.key }})</span></td>
-    <td>{{ (r.p*100)|round(1) }}%</td>
-    <td>{{ r.fair|round(2) if r.fair else '-' }}</td>
-    <td>{{ r.price|round(2) if r.price else '-' }}</td>
-    <td class="{{ 'pos' if r.ev is not none and r.ev >= 0.05 else ('neg' if r.ev is not none else '') }}">
+    <td class="rank">{{ loop.index }}</td><td>{{ r.time }}</td><td><span class="code">{{ r.league }}</span></td>
+    <td><b>{{ r.home }}</b> vs <b>{{ r.away }}</b></td>
+    <td><b>{{ r.label }}</b> <span class="muted mono small">({{ r.key }})</span></td>
+    <td class="num">{{ (r.p*100)|round(1) }}%</td>
+    <td class="num">{{ r.fair|round(2) if r.fair else '-' }}</td>
+    <td class="num">{{ r.price|round(2) if r.price else '-' }}</td>
+    <td class="num {{ 'pos' if r.ev is not none and r.ev >= 0.05 else ('neg' if r.ev is not none else '') }}">
       {{ ((r.ev*100)|round(1) ~ '%') if r.ev is not none else '-' }}</td>
-    <td class="{{ 'pos' if r.edge is not none and r.edge >= min_edge else 'neg' }}">
+    <td class="num {{ 'pos' if r.edge is not none and r.edge >= min_edge else 'neg' }}">
       {{ ((r.edge*100)|round(1) ~ 'pp') if r.edge is not none else '-' }}</td>
-    <td>{{ (r.market_p*100)|round(1) ~ '%' if r.market_p is not none else '-' }}</td>
-    <td>{{ (r.base_p*100)|round(1) ~ '%' if r.base_p is not none else '-' }}</td>
+    <td class="num">{{ (r.market_p*100)|round(1) ~ '%' if r.market_p is not none else '-' }}</td>
+    <td class="num">{{ (r.base_p*100)|round(1) ~ '%' if r.base_p is not none else '-' }}</td>
     <td>{{ r.book or '-' }}</td>
-    <td>{{ (r.margin*100)|round(1) ~ '%' if r.margin is not none else '-' }}</td>
-    <td class="{{ 'pos' if not r.no_bet else 'track' }}">{{ 'BET' if not r.no_bet else 'TRACK' }}</td>
-    <td class="muted">{{ r.reason or '-' }}</td>
-    <td>{{ (r.stake*100)|round(2) ~ '%' if r.stake is not none else '-' }}</td>
-    <td><a href="/match?{{ {'league': r.league, 'home': r.home, 'away': r.away}|urlencode }}">markets</a></td>
+    <td class="num">{{ (r.margin*100)|round(1) ~ '%' if r.margin is not none else '-' }}</td>
+    <td class="{{ 'pos' if not r.no_bet else 'track' }}"><span class="pill {{ 'pill-bet' if not r.no_bet else 'pill-track' }}">{{ 'BET' if not r.no_bet else 'TRACK' }}</span></td>
+    <td class="muted reason">{{ r.reason or '-' }}</td>
+    <td class="num">{{ (r.stake*100)|round(2) ~ '%' if r.stake is not none else '-' }}</td>
+    <td><a href="/match?{{ {'league': r.league, 'home': r.home, 'away': r.away}|urlencode }}">markets &rarr;</a></td>
   </tr>
   {% endfor %}
+  </tbody>
 </table>
 </div>
+</section>
 
-<h2>Staking scenarios <span class="muted">(illustrative only, not recommendations)</span></h2>
-<table style="width:auto">
-  <tr><th>Scenario</th><th>Bets</th><th>Per bet</th><th>Total stake %</th>
-      <th>Total at {{ bankroll }}</th><th>Max / match</th><th>Basis</th></tr>
-  {% for s in scenarios %}
-  <tr><td><b>{{ s.name }}</b></td><td>{{ s.n }}</td>
-      <td>{{ (s.per_bet_pct*100)|round(2) ~ '%' if s.per_bet_pct is not none else '-' }}</td>
-      <td>{{ (s.total_pct*100)|round(2) ~ '%' }}</td>
-      <td>{{ s.total|round(2) }}</td>
-      <td>{{ (s.max_match_pct*100)|round(2) ~ '%' if s.max_match_pct is not none else '-' }}</td>
-      <td class="muted">{{ s.note }}</td></tr>
-  {% endfor %}
-</table>
-<p class="muted">
-  Stake % is per bet as a share of bankroll; total is the sum over current BET rows.
-  Full Kelly is deliberately not shown. Fractional Kelly assumes the displayed model
-  probabilities are correct — they are not proven — so caps of 1% (quarter) and 2% (half)
-  are applied per match. Only one selection per match is allowed, so max/match equals the
-  per-bet stake. Set your own limits, never chase losses, and only stake what you can afford to lose.
-</p>
+<section class="card" aria-labelledby="stake-h">
+  <div class="card-head">
+    <h2 id="stake-h">Staking scenarios <span class="muted">(illustrative only, not recommendations)</span></h2>
+    <span class="badge badge-illustrative">Illustrative</span>
+  </div>
+  <div class="scroll">
+  <table class="auto">
+    <thead><tr><th>Scenario</th><th class="num">Bets</th><th class="num">Per bet</th><th class="num">Total stake %</th>
+        <th class="num">Total at {{ bankroll }}</th><th class="num">Max / match</th><th>Basis</th></tr></thead>
+    <tbody>
+    {% for s in scenarios %}
+    <tr><td><b>{{ s.name }}</b></td><td class="num">{{ s.n }}</td>
+        <td class="num">{{ (s.per_bet_pct*100)|round(2) ~ '%' if s.per_bet_pct is not none else '-' }}</td>
+        <td class="num">{{ (s.total_pct*100)|round(2) ~ '%' }}</td>
+        <td class="num">{{ s.total|round(2) }}</td>
+        <td class="num">{{ (s.max_match_pct*100)|round(2) ~ '%' if s.max_match_pct is not none else '-' }}</td>
+        <td class="muted">{{ s.note }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <p class="note">
+    Stake % is per bet as a share of bankroll; total is the sum over current BET rows.
+    Full Kelly is deliberately not shown. Fractional Kelly assumes the displayed model
+    probabilities are correct — they are not proven — so caps of 1% (quarter) and 2% (half)
+    are applied per match. Only one selection per match is allowed, so max/match equals the
+    per-bet stake. Set your own limits, never chase losses, and only stake what you can afford to lose.
+  </p>
+</section>
 
-<p class="muted">
-  Matches are shortlisted by each match's strongest goal market, then ordered by
-  <b>{{ 'edge' if rank_by == 'edge' else 'model probability' }}</b>. Markets whose model fair
-  odds are below {{ min_fair|round(2) }} are ignored when choosing that option.
-  <b>Edge</b> = model probability &minus; conservative no-vig market probability; <b>EV</b>
-  uses the raw best price, so it still contains margin — read edge first.
-  A <b>BET</b> requires edge &ge; {{ (min_edge*100)|round(1) }}pp, price &ge; {{ min_price|round(2) }},
-  one selection per match, and quotes no older than one hour. Anything else is <b>TRACK</b>:
-  logged for CLV but excluded from performance. Corners and cards are excluded. The free API
-  plan paces requests at 10/minute, so a cold run with 40&ndash;50 matches takes a few minutes;
-  results are cached for an hour.
-</p>
+<section class="card" aria-labelledby="how-h">
+  <h2 id="how-h" style="margin-bottom:6px">How this list is built</h2>
+  <p class="note" style="margin-top:0">
+    Matches are shortlisted by each match's strongest goal market, then ordered by
+    <b>{{ 'edge' if rank_by == 'edge' else 'model probability' }}</b>. Markets whose model fair
+    odds are below {{ min_fair|round(2) }} are ignored when choosing that option.
+    <b>Edge</b> = model probability &minus; conservative no-vig market probability; <b>EV</b>
+    uses the raw best price, so it still contains margin — read edge first.
+    A <b>BET</b> requires edge &ge; {{ (min_edge*100)|round(1) }}pp, price &ge; {{ min_price|round(2) }},
+    one selection per match, and quotes no older than one hour. Anything else is <b>TRACK</b>:
+    logged for CLV but excluded from performance. Corners and cards are excluded. The free API
+    plan paces requests at 10/minute, so a cold run with 40&ndash;50 matches takes a few minutes;
+    results are cached for an hour.
+  </p>
+</section>
+{% else %}
+<section class="card empty">
+  <b>No ranked matches for {{ day }}</b>
+  Try another date, or lower the minimum fair odds. Fixtures that are not mapped to a CSV model cannot be ranked.
+</section>
 {% endif %}
-</body>
-</html>
+{% endblock %}

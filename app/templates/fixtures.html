@@ -1,70 +1,118 @@
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Live fixtures - 1X2 Predictor</title>
-<style>
-  body{font:14px/1.45 system-ui,sans-serif;max-width:1200px;margin:24px auto;padding:0 12px;color:#222}
-  h1{font-size:20px} h2{font-size:16px;margin-top:28px}
-  a{color:#1464b4}
-  .row{display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap;align-items:center}
-  select,input,button{padding:5px 8px;font:inherit}
-  button{cursor:pointer}
-  table{border-collapse:collapse;width:100%;margin-top:8px}
-  th,td{border-bottom:1px solid #ddd;padding:5px 8px;text-align:left;white-space:nowrap}
-  .err{color:#b00020} .muted{color:#666} .warn{color:#a06000}
-  .num{text-align:right}
-</style>
-</head>
-<body>
-<h1>Live fixtures &amp; odds <span class="muted">(API-Football)</span></h1>
-<p><a href="/">&larr; Predictor</a> &middot; <a href="/top">Top picks</a> &middot; <a href="/match">Market value finder</a> &middot; <a href="/picks">Pick log &amp; CLV</a></p>
+{% extends "base.html" %}
+{% set active = 'fixtures' %}
+{% block title %}Live fixtures - 1X2 Predictor{% endblock %}
+{% block width %}w-mid{% endblock %}
 
-<div class="row">
-  <form method="get" action="/fixtures" class="row">
-    <label for="date">Date</label>
-    <input type="date" id="date" name="date" value="{{ day }}" required>
-    <button>Fetch fixtures</button>
-  </form>
-  <span class="muted">{{ mapped }} mapped to CSV model &middot; {{ items|length - mapped }} other leagues/divisions &middot; cached 15 minutes</span>
+{% block styles %}
+<style>
+  .fx-table td{white-space:nowrap}
+  .fx-table td:first-child,.fx-table th:first-child{width:36px;text-align:center}
+  tr.unmapped>td{color:#7a879a;background:var(--surface-2)!important}
+  tr:has(input.pick-row:checked)>td{background:var(--accent-soft)!important}
+  tr:has(input.pick-row:checked)>td:first-child{box-shadow:inset 3px 0 0 var(--accent)}
+  .map-ok{color:var(--good-ink)}
+  .map-ok.warn{color:var(--warn-ink);background:var(--warn-soft);padding:1px 6px;border-radius:5px}
+  .legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12.5px;color:var(--muted);margin-top:12px}
+  .legend span{display:inline-flex;align-items:center;gap:6px}
+  .sw{width:12px;height:12px;border-radius:3px;display:inline-block;border:1px solid var(--line)}
+  .toolbar .field input[type=number]{width:90px}
+  .sw{border-color:#b9c4d3}
+  .toolbar .field select{min-width:200px}
+  .status{font-size:12px;color:var(--muted)}
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <h1>Live fixtures &amp; odds <span class="muted">(API-Football)</span></h1>
+  <p class="lead">Pick fixtures for the model. Only matches mapped to a CSV league can be predicted; mapped rows are preselected.</p>
 </div>
+
+<section class="card">
+  <div class="toolbar">
+    <form method="get" action="/fixtures" class="toolbar">
+      <div class="field">
+        <label for="date">Date</label>
+        <input type="date" id="date" name="date" value="{{ day }}" required>
+      </div>
+      <button>Fetch fixtures</button>
+    </form>
+    <span class="grow"></span>
+    <div class="inline">
+      <span class="chip chip-good"><span class="dot"></span>{{ mapped }} mapped to CSV model</span>
+      <span class="chip chip-muted">{{ items|length - mapped }} other leagues/divisions</span>
+      <span class="muted small">cached 15 minutes</span>
+    </div>
+  </div>
+</section>
 
 {% if error %}<p class="err">{{ error }}</p>{% endif %}
 
 {% if items %}
-<form method="post" action="/fixtures/predict">
+<form method="post" action="/fixtures/predict" class="card" style="margin-top:16px">
   <input type="hidden" name="date" value="{{ day }}">
-  <div class="row">
-    <label for="league-filter">Filter league</label>
-    <select id="league-filter" onchange="filterRows()">
-      <option value="">All leagues</option>
-      {% for lg in items|map(attribute='league')|unique|sort %}<option value="{{ lg }}">{{ lg }}</option>{% endfor %}
-    </select>
-    <label><input type="checkbox" id="mapped-only" onchange="filterRows()"> Model-mapped only</label>
-    <label><input type="checkbox" id="all" onchange="toggleAll()"> Select all visible</label>
-    &nbsp; Slips: <input type="number" name="n_slips" value="{{ n_slips }}" min="1" max="200" style="width:70px">
-    &nbsp; Market weight: <input type="number" name="w" value="{{ w }}" min="0" max="1" step="0.05" style="width:70px" title="0 = model only, 1 = odds only">
-    <button><b>Predict selected</b></button>
-    <span class="muted">mapped rows are preselected; 1 odds request each, max 50</span>
+  <div class="toolbar">
+    <div class="field">
+      <label for="league-filter">Filter league</label>
+      <select id="league-filter" onchange="filterRows()">
+        <option value="">All leagues</option>
+        {% for lg in items|map(attribute='league')|unique|sort %}<option value="{{ lg }}">{{ lg }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="field" style="gap:8px;padding-bottom:2px">
+      <label class="check"><input type="checkbox" id="mapped-only" onchange="filterRows()"> Model-mapped only</label>
+      <label class="check"><input type="checkbox" id="all" onchange="toggleAll()"> Select all visible</label>
+    </div>
+    <span class="divider" aria-hidden="true"></span>
+    <div class="field">
+      <label for="fx-slips">Slips</label>
+      <input type="number" id="fx-slips" name="n_slips" value="{{ n_slips }}" min="1" max="200">
+    </div>
+    <div class="field">
+      <label for="fx-w" title="0 = model only, 1 = odds only">Market weight</label>
+      <input type="number" id="fx-w" name="w" value="{{ w }}" min="0" max="1" step="0.05" title="0 = model only, 1 = odds only">
+    </div>
+    <span class="grow"></span>
+    <div class="field" style="align-items:flex-end">
+      <span class="muted small">mapped rows are preselected; 1 odds request each, max 50</span>
+      <button class="primary">Predict selected</button>
+    </div>
+  </div>
+  <div class="legend" aria-label="Legend">
+    <span><span class="sw" style="background:var(--accent-soft);border-color:#c8d9fb"></span>mapped = selectable</span>
+    <span><span class="sw" style="background:var(--surface-2)"></span>not in CSV model = disabled</span>
+    <span><span class="sw" style="background:var(--warn-soft);border-color:#f0d9ad"></span>amber = weak name mapping, check it</span>
   </div>
 
-  <table>
-    <tr><th></th><th>Time</th><th>League</th><th>Match</th><th>Status</th><th>Model mapping</th></tr>
+  <div class="scroll tall" style="margin-top:12px">
+  <table class="fx-table">
+    <thead><tr><th><span class="sr-only">Select</span></th><th>Time</th><th>League</th><th>Match</th><th>Status</th><th>Model mapping</th></tr></thead>
+    <tbody>
     {% for f in items %}
-    <tr data-league="{{ f.league }}" data-mapped="{{ 'true' if f.div else 'false' }}">
-      <td><input type="checkbox" name="fid" value="{{ f.id }}" {% if f.div %}checked{% else %}disabled{% endif %} class="pick-row" onchange="syncSelectAll()"></td>
+    <tr data-league="{{ f.league }}" data-mapped="{{ 'true' if f.div else 'false' }}" class="{{ '' if f.div else 'unmapped' }}">
+      <td><input type="checkbox" name="fid" value="{{ f.id }}" {% if f.div %}checked{% else %}disabled{% endif %} class="pick-row" onchange="syncSelectAll()" aria-label="Select {{ f.home }} vs {{ f.away }}"></td>
       <td>{{ f.time }}</td>
-      <td>{{ f.league }} ({{ f.country }})</td>
+      <td>{{ f.league }} <span class="muted">({{ f.country }})</span></td>
       <td>{{ f.home }} vs {{ f.away }}</td>
-      <td>{{ f.status }}</td>
-      <td>{% if f.div %}<span class="{{ 'warn' if f.map_score < 0.8 else '' }}">{{ f.div }}: {{ f.model_home }} vs {{ f.model_away }}</span>
+      <td class="status">{{ f.status }}</td>
+      <td>{% if f.div %}<span class="map-ok {{ 'warn' if f.map_score < 0.8 else '' }}">{{ f.div }}: {{ f.model_home }} vs {{ f.model_away }}</span>
           {% else %}<span class="muted">not in CSV model</span>{% endif %}</td>
     </tr>
     {% endfor %}
+    </tbody>
   </table>
+  </div>
 </form>
+{% elif not error %}
+<section class="card empty" style="margin-top:16px">
+  <b>No fixtures for {{ day }}</b>
+  Choose another date and fetch again.
+</section>
+{% endif %}
+{% endblock %}
 
+{% block scripts %}
+{% if items %}
 <script>
 function visibleRows(){
   return [...document.querySelectorAll('tr[data-league]')].filter(r => r.style.display !== 'none');
@@ -97,5 +145,4 @@ function toggleAll(){
 }
 </script>
 {% endif %}
-</body>
-</html>
+{% endblock %}
