@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>1X2 Predictor</title>
+<style>
+  body{font:14px/1.45 system-ui,sans-serif;max-width:1150px;margin:24px auto;padding:0 12px;color:#222}
+  h1{font-size:20px} h2{font-size:16px;margin-top:28px}
+  .row{display:flex;gap:6px;margin-bottom:6px;flex-wrap:wrap}
+  select,input,button{padding:5px 8px;font:inherit}
+  button{cursor:pointer}
+  table{border-collapse:collapse;width:100%;margin-top:8px}
+  th,td{border-bottom:1px solid #ddd;padding:5px 8px;text-align:right}
+  th:nth-child(-n+3),td:nth-child(-n+3){text-align:left}
+  .pick{font-weight:700;background:#e8f3ff}
+  .err{color:#b00020} .muted{color:#666} .pos{color:#0a7a20} .neg{color:#a00}
+  .mono{font-family:ui-monospace,monospace;letter-spacing:.08em;text-align:left}
+  .strata td:not(:first-child),.strata th:not(:first-child){text-align:right}
+</style>
+</head>
+<body>
+<h1>1X2 Predictor <span class="muted">(Dixon-Coles)</span></h1>
+<p><a href="/top"><b>Top picks (best option per match)</b> &rarr;</a> &middot;
+   <a href="/fixtures">Live fixtures &amp; odds (API-Football) &rarr;</a> &middot;
+   <a href="/match">Market value finder (goals, BTTS, corners, cards) &rarr;</a> &middot; <a href="/picks">Pick log &amp; CLV &rarr;</a></p>
+
+{% if not catalog %}
+<p class="err">No data found. Put your football-data.co.uk CSV files in the <code>data/</code> folder and restart.</p>
+{% else %}
+
+<form method="post" action="/predict">
+  <div id="rows"></div>
+  <button type="button" onclick="addRow()">+ Add match</button>
+  &nbsp; Slips: <input type="number" name="n_slips" value="{{ n_slips }}" min="1" max="200" style="width:70px">
+  &nbsp; Market weight: <input type="number" name="w" value="{{ w }}" min="0" max="1" step="0.05" style="width:70px"
+    title="0 = model only, 1 = odds only. Applies only to rows where you enter 1/X/2 decimal odds.">
+  <button type="submit"><b>Predict</b></button>
+</form>
+
+{% for e in errors %}<p class="err">{{ e }}</p>{% endfor %}
+
+{% if results %}
+<h2>Predictions</h2>
+<table>
+  <tr><th>#</th><th>League</th><th>Match</th><th>1 (Home)</th><th>X (Draw)</th><th>2 (Away)</th><th>xG</th><th>Pick</th><th>Conf</th><th>Src</th><th>1X</th><th>X2</th><th>O1.5</th><th>O2.5</th><th>BTTS</th><th></th></tr>
+  {% for r in results %}
+  <tr>
+    <td>{{ loop.index }}</td><td>{{ r.league }}</td><td>{{ r.home }} vs {{ r.away }}</td>
+    <td class="{{ 'pick' if r.pick=='HOME' }}">{{ (r.p[0]*100)|round(1) }}%</td>
+    <td class="{{ 'pick' if r.pick=='DRAW' }}">{{ (r.p[1]*100)|round(1) }}%</td>
+    <td class="{{ 'pick' if r.pick=='AWAY' }}">{{ (r.p[2]*100)|round(1) }}%</td>
+    <td>{{ r.xg[0]|round(2) }}-{{ r.xg[1]|round(2) }}</td>
+    <td><b>{{ r.pick }}</b></td><td>{{ (r.conf*100)|round(0)|int }}%</td><td>{{ 'model+odds' if r.mkt else 'model' }}</td>
+    {% for k in ['1X','X2','O1.5','O2.5','BTTS'] %}<td>{{ (r.markets[k]*100)|round(0)|int }}%</td>{% endfor %}
+    <td><a href="/match?{{ {'league': r.league, 'home': r.home, 'away': r.away}|urlencode }}">all markets</a></td>
+  </tr>
+  {% endfor %}
+</table>
+
+<h2>Top {{ slips|length }} slips <span class="muted">(1 = home, X = draw, 2 = away; order = match #)</span></h2>
+<p>Chance that <b>at least one</b> of these slips wins every match: <b>{{ coverage|pct }}</b></p>
+<table>
+  <tr><th>#</th><th colspan="2">Picks</th><th>Joint prob</th></tr>
+  {% for s in slips %}
+  <tr><td>{{ loop.index }}</td><td class="mono" colspan="2">{{ s.picks|join(' ') }}</td><td>{{ s.p|pct }}</td></tr>
+  {% endfor %}
+</table>
+{% endif %}
+
+<h2>Data</h2>
+<form method="post" action="/data/reload">
+  <button title="Re-read the CSVs after the platform updates played results; no API calls">Reload CSVs</button>
+  <span class="muted">Played results are used as soon as they appear in the files.</span>
+</form>
+<table>
+  <tr><th colspan="3">League</th><th>Matches</th><th>Seasons</th><th>Last match</th><th>Odds</th></tr>
+  {% for code, c in catalog.items() %}
+  <tr><td colspan="3">{{ code }} - {{ c.name }}</td><td>{{ c.matches }}</td>
+      <td>{{ c.seasons }}{{ ' (' ~ c.last_season ~ ')' if c.last_season }}</td>
+      <td>{{ c.last }}{{ ' ⚠' if c.stale_days > 30 }}</td><td>{{ (c.odds_cov*100)|round(0)|int }}%</td></tr>
+  {% endfor %}
+</table>
+<p class="muted">⚠ = no played match in this league for 30+ days (usually off-season). Played results are picked up as soon as the platform writes them to the CSV; rows without a score are simply excluded until the result exists.</p>
+
+<h2>Backtest</h2>
+<form method="get" action="/backtest">
+  <select name="league">
+    {% for code, c in catalog.items() %}<option value="{{ code }}" {{ 'selected' if code==bt_league }}>{{ code }} - {{ c.name }}</option>{% endfor %}
+  </select>
+  <button>Run walk-forward backtest (6 months, locked holdout)</button>
+</form>
+{% if bt_league %}
+  {% if bt %}
+  <p>{{ bt_league }}: <b>{{ bt.n }}</b> matches &middot; accuracy <b>{{ (bt.accuracy*100)|round(1) }}%</b>
+     [95% CI {{ ((bt.accuracy_ci[0]*100)|round(1))~'–'~((bt.accuracy_ci[1]*100)|round(1))~'%' if bt.accuracy_ci else '-' }}]
+     (always-home: {{ (bt.always_home_acc*100)|round(1) }}%) &middot;
+     log loss {{ bt.log_loss|round(3) }} [{{ bt.log_loss_ci[0]|round(3) ~'–'~ bt.log_loss_ci[1]|round(3) if bt.log_loss_ci else '-' }}]
+     (naive {{ bt.baseline_log_loss|round(3) }}, lower is better)</p>
+  <p>Value-betting verdict at the pre-set 5% edge threshold:
+     <b class="{{ 'neg' if bt.verdict.startswith('negative') else ('pos' if bt.verdict.startswith('positive') else '') }}">{{ bt.verdict }}</b>
+     &middot; locked holdout: {{ bt.locked_holdout.n }} matches, final {{ bt.locked_holdout.days }} days,
+     accuracy {{ ((bt.locked_holdout.accuracy*100)|round(1))~'%' if bt.locked_holdout.accuracy is not none else '-' }},
+     ROI {{ ((bt.locked_holdout.roi*100)|round(1) ~ '%') if bt.locked_holdout.roi is not none else '-' }}.
+     <span class="muted">{{ bt.locked_holdout.note }}</span></p>
+  <table>
+    <tr><th colspan="3">Picks with confidence &ge;</th><th>Matches</th><th>Hit rate</th></tr>
+    {% for b in bt.buckets %}
+    <tr><td colspan="3">{{ (b.min_conf*100)|int }}%</td><td>{{ b.n }}</td>
+        <td>{{ ((b.hit_rate*100)|round(1))~'%' if b.hit_rate is not none else '-' }}</td></tr>
+    {% endfor %}
+  </table>
+  {% if bt.market %}
+  <p>Bookmaker closing odds, same matches ({{ bt.market.n }}): market accuracy <b>{{ (bt.market.accuracy*100)|round(1) }}%</b>
+     vs model {{ (bt.market.model_accuracy*100)|round(1) }}% &middot; log loss market <b>{{ bt.market.log_loss|round(4) }}</b>
+     vs model {{ bt.market.model_log_loss|round(4) }}</p>
+  <p class="muted">Blend weight {{ bt.market.best_w }} chosen without the locked holdout;
+     holdout log loss {{ bt.market.holdout_log_loss|round(4) if bt.market.holdout_log_loss is not none else '-' }}
+     ({{ bt.market.holdout_n }} matches).</p>
+  <table>
+    <tr><th colspan="3">Market weight w (0 = model, 1 = odds)</th><th>Blend log loss</th><th></th></tr>
+    {% for b in bt.market.blend %}
+    <tr><td colspan="3">{{ b.w }}</td><td>{{ b.log_loss|round(4) }}</td><td>{{ '← best' if b.w==bt.market.best_w }}</td></tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+
+  <h3>Value-betting ROI at closing odds <span class="muted">(1 unit when model prob &times; odds &minus; 1 &ge; min edge)</span></h3>
+  {% for name, rows in [('1X2', bt.roi['1X2']), ('Over/Under 2.5', bt.roi['OU25'])] %}
+    {% if rows %}
+    <table>
+      <tr><th colspan="3">{{ name }} &mdash; min edge</th><th>Bets</th><th>Hit rate</th>
+          <th>ROI</th><th>95% CI</th><th>Odds-weighted yield</th></tr>
+      {% for r in rows %}
+      <tr><td colspan="3">{{ 'all bets (baseline)' if r.thr < -1 else ((r.thr*100)|int ~ '%') }}{{ ' ← primary' if r.thr == bt.primary_threshold }}</td><td>{{ r.n }}</td>
+          <td>{{ ((r.hit*100)|round(1) ~ '%') if r.hit is not none else '-' }}</td>
+          <td class="{{ 'pos' if r.roi is not none and r.roi > 0 else ('neg' if r.roi is not none else '') }}">
+            {{ ((r.roi*100)|round(1) ~ '%') if r.roi is not none else '-' }}</td>
+          <td>{{ ((r.roi_ci[0]*100)|round(1) ~ '% … ' ~ (r.roi_ci[1]*100)|round(1) ~ '%') if r.roi_ci else '-' }}</td>
+          <td>{{ ((r.yield*100)|round(1) ~ '%') if r.yield is not none else '-' }}</td></tr>
+      {% endfor %}
+    </table>
+    {% endif %}
+  {% endfor %}
+  {% if not bt.roi['OU25'] %}<p class="muted">No over/under odds for this league (only main-league files have them).</p>{% endif %}
+  <p class="muted">Closing average odds are a tough, slightly optimistic benchmark: they are an
+     execution price you could not have taken at decision time. ROI assumes one unit per bet
+     and no commission. The 95% intervals resample individual matches (2000 draws, seed 42),
+     so they treat adjacent forecasts as independent and understate uncertainty from correlated
+     blocks. If the interval includes 0%, the result is labelled <b>inconclusive</b>.
+     Odds-weighted yield weights each return by the price's implied probability.</p>
+
+  {% if bt.odds_buckets %}
+  <h3>Calibration by closing-price bucket (best 1X2 outcome)</h3>
+  <table>
+    <tr><th colspan="3">Price range</th><th>Bets</th><th>Avg odds</th><th>Model p</th>
+        <th>No-vig p</th><th>Hit rate</th><th>ROI</th></tr>
+    {% for b in bt.odds_buckets %}
+    <tr><td colspan="3">{{ b.lo|round(2) ~ '–' ~ (b.hi|round(2) if b.hi < 100 else b.lo|int ~ '+') }}</td>
+        <td>{{ b.n }}</td>
+        <td>{{ b.avg_odds|round(2) if b.avg_odds is not none else '-' }}</td>
+        <td>{{ (b.model_p*100)|round(1) ~ '%' if b.model_p is not none else '-' }}</td>
+        <td>{{ (b.market_p*100)|round(1) ~ '%' if b.market_p is not none else '-' }}</td>
+        <td>{{ (b.hit*100)|round(1) ~ '%' if b.hit is not none else '-' }}</td>
+        <td>{{ ((b.roi*100)|round(1) ~ '%') if b.roi is not none else '-' }}</td></tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+
+  {% if bt.strata %}
+  <h3>Stratified value bets by market and closing-price bucket
+      <span class="muted">({{ bt.league }})</span></h3>
+  <table class="strata" style="width:auto">
+    <tr><th>Market</th><th>Closing price</th><th>Bets</th><th>Hit rate</th>
+        <th>ROI</th><th>95% CI</th><th>Verdict</th></tr>
+    {% for s in bt.strata %}
+    <tr><td><b>{{ s.market }}</b></td><td>{{ s.range }}</td><td>{{ s.n }}</td>
+        <td>{{ ((s.hit*100)|round(1) ~ '%') if s.hit is not none else '-' }}</td>
+        <td class="{{ 'pos' if s.roi is not none and s.roi > 0 else ('neg' if s.roi is not none else '') }}">
+          {{ ((s.roi*100)|round(1) ~ '%') if s.roi is not none else '-' }}</td>
+        <td>{{ ((s.roi_ci[0]*100)|round(1) ~ '% … ' ~ (s.roi_ci[1]*100)|round(1) ~ '%') if s.roi_ci else '-' }}</td>
+        <td class="{{ 'pos' if s.verdict.startswith('positive') else ('neg' if s.verdict.startswith('negative') else 'muted') }}">
+          {{ s.verdict }}</td></tr>
+    {% endfor %}
+  </table>
+  <p class="muted">Fixed {{ (bt.strata_threshold*100)|int }}% edge, one best-expected-return
+     selection per match. The league is the selected backtest league; live-pick league strata
+     are on the <a href="/picks">pick log</a>. Bets below 30 or a CI touching zero are labelled
+     inconclusive — no stratum here should be read as a proven edge on its own.</p>
+  {% endif %}
+
+  <h3>Calibration per market</h3>
+  <table>
+    <tr><th colspan="3">Market</th><th>Actual</th><th>Avg model</th><th>Log loss</th><th>Naive</th><th>p&ge;70%</th><th>p&ge;80%</th><th>p&ge;90%</th></tr>
+    {% for m in bt.markets_table %}
+    <tr><td colspan="3">{{ m.label }}</td><td>{{ (m.base*100)|round(1) }}%</td><td>{{ (m.mean_p*100)|round(1) }}%</td>
+        <td>{{ m.ll|round(3) }}</td><td>{{ m.naive_ll|round(3) }}</td>
+        {% for h in m.hi %}<td>{% if h.n %}{{ h.n }} / {{ (h.hit*100)|round(0)|int }}%{% else %}-{% endif %}</td>{% endfor %}</tr>
+    {% endfor %}
+  </table>
+  <p class="muted">Log loss below &ldquo;naive&rdquo; (constant base rate) means the model adds information. Cells show matches / hit rate.</p>
+
+  {% for kind, c in bt.counts.items() %}
+  <h3>{{ kind|capitalize }} model</h3>
+  <p>{{ c.n }} matches &middot; expected total {{ c.mean_exp|round(2) }} vs actual {{ c.mean_act|round(2) }} &middot; MAE {{ c.mae|round(2) }}
+     &middot; over/under accuracy at nearest line {{ (c.accuracy*100)|round(1) }}% &middot; log loss {{ c.ll|round(3) }} (naive {{ c.naive_ll|round(3) }})</p>
+  <p class="muted">Picks at confidence &ge;55 / 60 / 65%:
+    {% for h in c.hi %}{{ h.n }} / {{ ((h.hit*100)|round(0)|int ~ '%') if h.hit is not none else '-' }}{{ ' &middot; '|safe if not loop.last }}{% endfor %}.
+    No corner/card odds exist in the data, so this checks accuracy, not profit.</p>
+  {% endfor %}
+  {% else %}<p class="err">Not enough data to backtest {{ bt_league }}.</p>{% endif %}
+{% endif %}
+
+<script>
+const CATALOG = {{ catalog|tojson }};
+const ROWS = {{ rows|tojson }};
+function fillTeams(sel, league, val){
+  sel.innerHTML = '';
+  ((CATALOG[league] || {}).teams || []).forEach(t => sel.add(new Option(t, t)));
+  if (val) sel.value = val;
+}
+function addRow(r){
+  const div = document.createElement('div'); div.className = 'row';
+  const L = document.createElement('select'); L.name = 'league';
+  Object.keys(CATALOG).forEach(k => L.add(new Option(k + ' - ' + CATALOG[k].name +
+    (CATALOG[k].stale_days > 30 ? '  [last match ' + CATALOG[k].last + ']' : ''), k)));
+  const H = document.createElement('select'); H.name = 'home';
+  const A = document.createElement('select'); A.name = 'away';
+  if (r) L.value = r.league;
+  fillTeams(H, L.value, r && r.home); fillTeams(A, L.value, r && r.away);
+  L.onchange = () => { fillTeams(H, L.value); fillTeams(A, L.value); };
+  const x = document.createElement('button'); x.type = 'button'; x.textContent = '\u00d7';
+  x.onclick = () => div.remove();
+  const mk = n => { const i = document.createElement('input'); i.name = n; i.inputMode = 'decimal';
+    i.placeholder = {oh: '1', od: 'X', oa: '2'}[n]; i.style.width = '58px'; i.value = (r && r[n]) || ''; return i; };
+  div.append(L, H, A, mk('oh'), mk('od'), mk('oa'), x);
+  document.getElementById('rows').appendChild(div);
+}
+(ROWS.length ? ROWS : [null]).forEach(addRow);
+</script>
+{% endif %}
+</body>
+</html>

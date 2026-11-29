@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Market value finder</title>
+<style>
+  body{font:14px/1.45 system-ui,sans-serif;max-width:760px;margin:24px auto;padding:0 12px;color:#222}
+  h1{font-size:20px} h2{font-size:15px;margin:22px 0 4px}
+  .row{display:flex;gap:6px;margin-bottom:6px;flex-wrap:wrap}
+  select,input,button{padding:5px 8px;font:inherit} button{cursor:pointer}
+  table{border-collapse:collapse;width:100%}
+  th,td{border-bottom:1px solid #ddd;padding:5px 8px;text-align:right}
+  th:first-child,td:first-child{text-align:left}
+  .pick{font-weight:700;background:#e6f6e6} .err{color:#b00020} .muted{color:#666}
+</style>
+</head>
+<body>
+<h1>Market value finder</h1>
+<p><a href="/">&larr; 1X2 predictor</a> &middot; <a href="/top">Top picks</a> &middot; <a href="/fixtures">Live fixtures</a> &middot; <a href="/picks">Pick log &amp; CLV</a></p>
+{% if not catalog %}
+<p class="err">No data found. Put your CSV files in the <code>data/</code> folder and restart.</p>
+{% else %}
+<form method="get" action="/match">
+  <div class="row"><select name="league" id="L"></select><select name="home" id="H"></select>
+  <select name="away" id="A"></select><button type="submit"><b>Show markets</b></button></div>
+  {% if error %}<p class="err">{{ error }}</p>{% endif %}
+  {% for gname, rows in groups %}
+  <h2>{{ gname }}</h2>
+  <table>
+    <tr><th>Market</th><th>Model</th><th>Fair odds</th><th>Your odds</th><th>EV</th></tr>
+    {% for r in rows %}
+    <tr><td>{{ r.label }}</td><td>{{ (r.p*100)|round(1) }}%</td><td>{{ r.fair|round(2) if r.fair else '-' }}</td>
+      <td><input name="o_{{ r.key }}" value="{{ r.odds }}" inputmode="decimal" style="width:64px"></td>
+      <td class="{{ 'pick' if r.ev is not none and r.ev >= 0.05 }}">{{ ((r.ev*100)|round(1) ~ '%') if r.ev is not none else '' }}</td></tr>
+    {% endfor %}
+  </table>
+  {% endfor %}
+  {% if groups %}
+  <p><button type="submit"><b>Calculate EV</b></button></p>
+  <p class="muted">EV = model probability &times; your decimal odds &minus; 1 (green = &ge; +5%). Fair odds = 1 / model probability.
+  The model is a goals/count model without lineups or injuries, and in backtests it did not beat closing odds on 1X2, so treat small
+  edges as noise and check the league's backtest first. Corner and card lines are generated around the expected total; use the line your bookmaker offers if it is shown.</p>
+  {% endif %}
+</form>
+<script>
+const CATALOG = {{ catalog|tojson }}, SEL = {{ sel|tojson }};
+const L = document.getElementById('L'), H = document.getElementById('H'), A = document.getElementById('A');
+Object.keys(CATALOG).forEach(k => L.add(new Option(k + ' - ' + CATALOG[k].name, k)));
+function fill(sel, lg, val){ sel.innerHTML = ''; ((CATALOG[lg] || {}).teams || []).forEach(t => sel.add(new Option(t, t))); if (val) sel.value = val; }
+if (SEL.league) L.value = SEL.league;
+fill(H, L.value, SEL.home); fill(A, L.value, SEL.away);
+if (!SEL.away) A.selectedIndex = Math.min(1, A.options.length - 1);
+L.onchange = () => { fill(H, L.value); fill(A, L.value); A.selectedIndex = Math.min(1, A.options.length - 1); };
+</script>
+{% endif %}
+</body>
+</html>

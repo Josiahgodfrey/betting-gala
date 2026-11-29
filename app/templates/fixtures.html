@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live fixtures - 1X2 Predictor</title>
+<style>
+  body{font:14px/1.45 system-ui,sans-serif;max-width:1200px;margin:24px auto;padding:0 12px;color:#222}
+  h1{font-size:20px} h2{font-size:16px;margin-top:28px}
+  a{color:#1464b4}
+  .row{display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap;align-items:center}
+  select,input,button{padding:5px 8px;font:inherit}
+  button{cursor:pointer}
+  table{border-collapse:collapse;width:100%;margin-top:8px}
+  th,td{border-bottom:1px solid #ddd;padding:5px 8px;text-align:left;white-space:nowrap}
+  .err{color:#b00020} .muted{color:#666} .warn{color:#a06000}
+  .num{text-align:right}
+</style>
+</head>
+<body>
+<h1>Live fixtures &amp; odds <span class="muted">(API-Football)</span></h1>
+<p><a href="/">&larr; Predictor</a> &middot; <a href="/top">Top picks</a> &middot; <a href="/match">Market value finder</a> &middot; <a href="/picks">Pick log &amp; CLV</a></p>
+
+<div class="row">
+  <form method="get" action="/fixtures" class="row">
+    <label for="date">Date</label>
+    <input type="date" id="date" name="date" value="{{ day }}" required>
+    <button>Fetch fixtures</button>
+  </form>
+  <span class="muted">{{ mapped }} mapped to CSV model &middot; {{ items|length - mapped }} other leagues/divisions &middot; cached 15 minutes</span>
+</div>
+
+{% if error %}<p class="err">{{ error }}</p>{% endif %}
+
+{% if items %}
+<form method="post" action="/fixtures/predict">
+  <input type="hidden" name="date" value="{{ day }}">
+  <div class="row">
+    <label for="league-filter">Filter league</label>
+    <select id="league-filter" onchange="filterRows()">
+      <option value="">All leagues</option>
+      {% for lg in items|map(attribute='league')|unique|sort %}<option value="{{ lg }}">{{ lg }}</option>{% endfor %}
+    </select>
+    <label><input type="checkbox" id="mapped-only" onchange="filterRows()"> Model-mapped only</label>
+    <label><input type="checkbox" id="all" onchange="toggleAll()"> Select all visible</label>
+    &nbsp; Slips: <input type="number" name="n_slips" value="{{ n_slips }}" min="1" max="200" style="width:70px">
+    &nbsp; Market weight: <input type="number" name="w" value="{{ w }}" min="0" max="1" step="0.05" style="width:70px" title="0 = model only, 1 = odds only">
+    <button><b>Predict selected</b></button>
+    <span class="muted">mapped rows are preselected; 1 odds request each, max 50</span>
+  </div>
+
+  <table>
+    <tr><th></th><th>Time</th><th>League</th><th>Match</th><th>Status</th><th>Model mapping</th></tr>
+    {% for f in items %}
+    <tr data-league="{{ f.league }}" data-mapped="{{ 'true' if f.div else 'false' }}">
+      <td><input type="checkbox" name="fid" value="{{ f.id }}" {% if f.div %}checked{% else %}disabled{% endif %} class="pick-row" onchange="syncSelectAll()"></td>
+      <td>{{ f.time }}</td>
+      <td>{{ f.league }} ({{ f.country }})</td>
+      <td>{{ f.home }} vs {{ f.away }}</td>
+      <td>{{ f.status }}</td>
+      <td>{% if f.div %}<span class="{{ 'warn' if f.map_score < 0.8 else '' }}">{{ f.div }}: {{ f.model_home }} vs {{ f.model_away }}</span>
+          {% else %}<span class="muted">not in CSV model</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+</form>
+
+<script>
+function visibleRows(){
+  return [...document.querySelectorAll('tr[data-league]')].filter(r => r.style.display !== 'none');
+}
+function selectable(rows){
+  return rows.map(r => r.querySelector('.pick-row')).filter(c => c && !c.disabled);
+}
+function syncSelectAll(){
+  const boxes = selectable(visibleRows());
+  const all = document.getElementById('all');
+  all.checked = boxes.length > 0 && boxes.every(c => c.checked);
+}
+function filterRows(){
+  const v = document.getElementById('league-filter').value;
+  const mappedOnly = document.getElementById('mapped-only').checked;
+  document.querySelectorAll('tr[data-league]').forEach(r => {
+    const show = (!v || r.dataset.league === v) &&
+                 (!mappedOnly || r.dataset.mapped === 'true');
+    r.style.display = show ? '' : 'none';
+    if (!show) {
+      const cb = r.querySelector('.pick-row');
+      if (cb) cb.checked = false;
+    }
+  });
+  syncSelectAll();
+}
+function toggleAll(){
+  const on = document.getElementById('all').checked;
+  selectable(visibleRows()).forEach(c => { c.checked = on; });
+}
+</script>
+{% endif %}
+</body>
+</html>

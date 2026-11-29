@@ -1,0 +1,16 @@
+services:
+  predictor:
+    build: .
+    image: footy-predictor:latest
+    container_name: footy-predictor
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./cache:/app/cache
+      - ./storage:/app/storage
+      # Read-only overlay: CSVs are baked into the image, but this lets the app
+      # pick up today's played results after the platform updates the files.
+      - ./FOOTBALL-DATA:/app/data:ro
+    restart: unless-stopped

@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv*/
+venv/
+.idea/
+.git/
+.gitignore
+.env
+cache/
+storage/
+idea.txt
+.DS_Store
