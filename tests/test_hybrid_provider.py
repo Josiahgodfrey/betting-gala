@@ -2,6 +2,7 @@
 import tempfile
 import unittest
 
+from app.kambi import parse_events
 from app.providers import KambiProvider, ProviderError, resolve_fixture
 
 
@@ -11,11 +12,12 @@ CATALOG = {
 
 
 class FakeKambi:
+    """Feeds raw listView events through the real parser, like Kambi.league_events()."""
     def __init__(self, events):
         self.events = events
 
     def league_events(self, div):
-        return self.events if div == "E0" else []
+        return parse_events({"events": [{"event": e} for e in self.events]}) if div == "E0" else []
 
 
 class FakeApiFootball:
@@ -67,6 +69,23 @@ class HybridProviderTests(unittest.TestCase):
             self.assertEqual(p.quotes(77), [])  # no key error reaches /top
             with self.assertRaises(ProviderError):
                 p.quotes(77, force=True)         # forced close never fakes a reference
+
+    def test_nameless_events_are_skipped_not_crashing(self):
+        # Kambi league feeds also list outrights/specials with no home/away team
+        # (production /top crashed with "normalize() argument 2 must be str, not None").
+        events = self.EVENTS + [
+            {"id": 78, "homeName": None, "awayName": None, "name": "Premier League 2026/27",
+             "start": "2026-11-30T21:00:00Z", "state": "NOT_STARTED"},
+            {"id": 79, "homeName": "Man City", "start": "2026-11-30T21:00:00Z"}]
+        with tempfile.TemporaryDirectory() as d:
+            p = KambiProvider(cache_dir=d, kambi=FakeKambi(events), api=FakeApiFootball())
+            rows = p.fixtures("2026-11-30")
+            self.assertEqual([r["id"] for r in rows], [77])
+
+    def test_resolve_survives_missing_team_names(self):
+        for home, away in ((None, "Aston Villa"), ("Man City", None), (None, None), ("", "")):
+            fx = {"div": "E0", "country": None, "league": None, "home": home, "away": away}
+            self.assertIsNone(resolve_fixture(CATALOG, fx))
 
     def test_api_fill_in_maps_scores_and_sharp_quotes(self):
         api_fx = [{"id": 900, "date": "2026-11-30T20:00:00Z", "time": "20:00",
