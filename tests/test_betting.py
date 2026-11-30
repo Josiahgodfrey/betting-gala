@@ -36,6 +36,19 @@ class GateTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("one pick per match", reasons)
 
+    def test_failed_rows_do_not_consume_a_fixture_slot(self):
+        seen = set()
+        # Edge, price and quote-age failures must not block a later good market.
+        for edge, price, age in ((0.01, 2.0, 10), (0.05, 1.10, 10), (0.05, 2.0, 7200)):
+            ok, reasons = should_bet(edge=edge, price=price, quote_age=age,
+                                     seen=seen, fixture_id=7)
+            self.assertFalse(ok)
+            self.assertNotIn(7, seen)
+        ok, reasons = should_bet(edge=0.05, price=2.0, quote_age=10,
+                                 seen=seen, fixture_id=7)
+        self.assertTrue(ok, reasons)
+        self.assertEqual(seen, {7})
+
 
 class StakingTests(unittest.TestCase):
     def test_fractional_kelly_is_capped(self):

@@ -255,6 +255,18 @@ class ApiFootball:
         """
         raw = self._get("/odds", {"fixture": fixture_id}, f"odds_{fixture_id}",
                         ttl=3600, force=force)
+        return self._parse_quotes(raw)
+
+    def cached_quotes(self, fixture_id):
+        """Quotes from an odds payload already on disk; never makes a request.
+
+        Live prices now come from Kambi (app/odds.py). Odds cached before that switch
+        stay readable so past days and logged picks keep their prices.
+        """
+        raw = self._cached(self.cache / f"odds_{fixture_id}.json")
+        return self._parse_quotes(raw) if raw else []
+
+    def _parse_quotes(self, raw):
         out = []
         for b in (raw.get("response") or [{}])[0].get("bookmakers", []):
             book = b.get("name", "") or "unknown"

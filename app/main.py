@@ -1,29 +1,37 @@
 """Run:  uvicorn app.main:app --reload   (from the project root)"""
+import mimetypes
 import os
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from .betting import (DEFAULT_MIN_EDGE, DEFAULT_MIN_PRICE, should_bet,
+from .betting import (DEFAULT_MIN_EDGE, DEFAULT_MIN_PRICE, MAX_BETS_PER_DAY, SHARP_CHECKS_PER_RUN,
+                      sharp_check, should_bet,
                       stake_scenarios, suggested_stake_pct)
 from .closer import collect_closes
 from .evaluation import stratify_picks
 from .model import GOAL_MARKETS, Engine, top_slips
-from .pricing import CONSERVATIVE, conservative_fair, market_fair_probs
+from .odds import MarketData
+from .pricing import CONSERVATIVE, conservative_fair, market_fair_probs, reference_fair
 from .providers import ApiFootball, ProviderError, resolve_fixture
-from .store import Store
+from .store import Store, summarise_bets
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("DATA_DIR") or (ROOT / "data"))
 app = FastAPI(title="1X2 Predictor")
+# Self-hosted fonts (no CDNs); see app/static/fonts/LICENSE-*.txt
+mimetypes.add_type("font/woff2", ".woff2")   # slim images lack this mapping
+app.mount("/static", StaticFiles(directory=str(Path(__file__).parent / "static")), name="static")
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 engine = Engine(DATA_DIR)
-provider = ApiFootball()
+provider = ApiFootball()   # fixtures and results only
+market = MarketData(provider)  # every price comes from Kambi (app/kambi.py)
 store = Store()
 SYM = {0: "1", 1: "X", 2: "2"}
 RANK_OPTIONS = [k for k, _, _ in GOAL_MARKETS]
@@ -142,7 +150,7 @@ def fixtures_predict(request: Request,
         by_id, error = {}, str(e)
         errors.append(error)
     w = min(max(w, 0.0), 1.0)
-    for fixture_id in fid[:50]:  # keep inside the free daily quota
+    for fixture_id in fid[:60]:  # UI cap; prices come from Kambi, not the odds quota
         fx = by_id.get(fixture_id)
         if not fx:
             errors.append(f"Fixture {fixture_id} is not in the cached list for {date}")
@@ -152,7 +160,7 @@ def fixtures_predict(request: Request,
             errors.append(f'{fx["home"]} vs {fx["away"]}: no reliable team mapping')
             continue
         try:
-            odds_map = provider.odds(fixture_id)
+            odds_map = market.odds(fx, m)
         except ProviderError as e:
             odds_map = {}
             errors.append(f'{fx["home"]} vs {fx["away"]}: {e}')
@@ -180,7 +188,7 @@ def top_picks(request: Request, date: str = "", max_n: int = 40,
               rank_by: str = "edge"):
     """Shortlist by model probability, rank by edge, then apply the BET/TRACK gate."""
     day = date or datetime.now().strftime("%Y-%m-%d")
-    max_n = min(max(max_n, 1), 50)
+    max_n = min(max(max_n, 1), 60)
     # Skip near-certainties (e.g. Over 0.5 at ~1.02) that would dominate every match.
     min_fair = min(max(min_fair, 1.01), 3.0)
     min_edge = min(max(min_edge, -0.5), 0.5)
@@ -188,7 +196,9 @@ def top_picks(request: Request, date: str = "", max_n: int = 40,
     bankroll = min(max(bankroll, 100), 1_000_000)
     rank_by = "probability" if rank_by.lower() in ("probability", "prob", "p") else "edge"
     catalog, errors, candidates, rows = engine.catalog(), [], [], []
-    unpriced = 0
+    unpriced = 0   # matches the odds feed does not offer (yet)
+    sharp_checks = 0
+    bets_today = store.bet_fixtures(day)   # daily BET cap survives page reloads
     seen_fixtures = set()
     try:
         fixtures = provider.fixtures(day)
@@ -214,10 +224,13 @@ def top_picks(request: Request, date: str = "", max_n: int = 40,
     methods = ("multiplicative", CONSERVATIVE)
     for c in candidates[:max_n]:
         fx, m, key, p = c["fx"], c["m"], c["key"], c["p"]
-        price, book, quotes = None, None, []
+        price, book, quotes, quote_age = None, None, [], None
         fair_by_method = {}
         try:
-            quotes = provider.quotes(fx["id"])
+            priced = market.price(fx, m)
+            quotes, quote_age = priced["quotes"], priced["age"]
+            if not quotes:
+                unpriced += 1
             best = {}
             for q in quotes:
                 if q["price"] > best.get(q["key"], 0):
@@ -227,18 +240,33 @@ def top_picks(request: Request, date: str = "", max_n: int = 40,
             book = matched[0]["book"] if matched else None
             fair_by_method = {mth: market_fair_probs(best, mth) for mth in methods}
         except ProviderError as e:
-            if "daily limit" in str(e).lower():
-                unpriced += 1  # cached fixtures are usable; missing quotes just cannot BET
-            else:
-                errors.append(f'{fx["home"]} vs {fx["away"]}: {e}')
+            errors.append(f'{fx["home"]} vs {fx["away"]}: {e}')
         fair_p = conservative_fair(fair_by_method, key)
         base_p = fair_by_method.get("multiplicative", {}).get(key, {}).get("p")
         margin = fair_by_method.get("multiplicative", {}).get(key, {}).get("overround")
         edge = p - fair_p if fair_p is not None else None
         is_bet, reasons = should_bet(
-            edge=edge, price=price, quote_age=provider.cache_age(f"odds_{fx['id']}"),
+            edge=edge, price=price, quote_age=quote_age,
             min_edge=min_edge, min_price=min_price,
             seen=seen_fixtures, fixture_id=fx["id"])
+        if is_bet:
+            # Kambi (Unibet) is the execution price; a BET must also beat a sharp
+            # reference from API-Football's multi-book odds (Pinnacle first).
+            if fx["id"] not in bets_today and len(bets_today) >= MAX_BETS_PER_DAY:
+                is_bet, reasons = False, [f"daily BET cap ({MAX_BETS_PER_DAY}) reached"]
+            elif sharp_checks >= SHARP_CHECKS_PER_RUN:
+                is_bet, reasons = False, ["sharp check cap reached"]
+            else:
+                sharp_checks += 1
+                try:
+                    ref = reference_fair(provider.quotes(fx["id"]), key)
+                    ok, note = sharp_check(p=p, ref=ref, min_edge=min_edge,
+                                           ref_age=provider.cache_age(f"odds_{fx['id']}"))
+                except ProviderError:
+                    ok, note = False, "sharp check unavailable"
+                is_bet, reasons = ok, [note]
+                if ok:
+                    bets_today.add(fx["id"])
         no_bet = not is_bet
         row = {"league": m["div"], "home": m["home"], "away": m["away"],
                "time": fx["time"], "key": key, "label": OPTION_LABEL[key],
@@ -330,6 +358,83 @@ def snapshots_collect(request: Request, max_calls: int = 10, retry: bool = False
     msg = (f"Close pull: {result['calls']}/{result['budget']} call(s), "
            f"{result['stored']} snapshot(s), {result['skipped']} skipped.")
     return picks_log(request, errors=[msg] + result["errors"])
+
+
+def _day_or_today(value):
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").strftime("%Y-%m-%d")
+    except (TypeError, ValueError):
+        return datetime.now().strftime("%Y-%m-%d")
+
+
+def _bets_page(request, day, messages=None):
+    """Picks logged for one day, which of them the user placed, and how they did."""
+    mine = store.my_bets()
+    mine_by_pick = {r["id"]: r for r in mine}
+    day_picks = [r for r in store.picks_with_clv() if r["day"] == day]
+    day_picks.sort(key=lambda r: (r["no_bet"], -(r["edge"] or 0)))
+    for r in day_picks:
+        mb = mine_by_pick.get(r["id"])
+        r["placed"] = mb is not None
+        r["stake"] = mb["stake"] if mb else None
+        r["my_price"] = mb["my_price"] if mb else None
+        r["pnl"] = mb["pnl"] if mb else None
+        # Per-row CLV must match the price shown in "Your price"; unplaced rows
+        # keep the system's logged-price CLV.
+        r["display_clv"] = mb["my_clv"] if mb else r.get("odds_clv")
+        r["locked"] = r["won"] is not None
+    days = {}
+    for r in mine:
+        days.setdefault(r["day"], []).append(r)
+    history = [dict(summarise_bets(rows), day=d) for d, rows in sorted(days.items(), reverse=True)]
+    d = datetime.strptime(day, "%Y-%m-%d")
+    return templates.TemplateResponse(request, "bets.html", {
+        "day": day, "prev_day": (d - timedelta(days=1)).strftime("%Y-%m-%d"),
+        "next_day": (d + timedelta(days=1)).strftime("%Y-%m-%d"),
+        "rows": day_picks,
+        "day_summary": summarise_bets([r for r in mine if r["day"] == day]),
+        "overall": summarise_bets(mine), "system": store.summary(bets_only=True),
+        "history": history, "messages": messages or []})
+
+
+@app.get("/bets", response_class=HTMLResponse)
+def my_bets(request: Request, date: str = ""):
+    """Choose which logged picks you actually placed; no API calls here."""
+    return _bets_page(request, _day_or_today(date))
+
+
+def _num(value, lo, hi):
+    try:
+        x = float(value)
+    except (TypeError, ValueError):
+        return None
+    return x if lo <= x <= hi else None
+
+
+@app.post("/bets", response_class=HTMLResponse)
+async def my_bets_save(request: Request):
+    form = await request.form()
+    day = _day_or_today(form.get("date"))
+    selections, problems = {}, []
+    for raw in form.getlist("bet"):
+        try:
+            pid = int(raw)
+        except ValueError:
+            continue
+        stake = _num(form.get(f"stake_{pid}") or 1, 0.01, 1000)
+        price_raw = (form.get(f"price_{pid}") or "").strip()
+        price = _num(price_raw, 1.01, 1000) if price_raw else None
+        if stake is None:
+            problems.append(f"Pick {pid}: stake must be between 0.01 and 1000 units.")
+            continue
+        if price_raw and price is None:
+            problems.append(f"Pick {pid}: price must be a decimal between 1.01 and 1000.")
+            continue
+        selections[pid] = (stake, price)
+    res = store.set_my_bets(day, selections)
+    msg = (f"Saved: {res['added']} added, {res['updated']} updated, {res['removed']} removed"
+           + (f"; {res['locked']} settled pick(s) left unchanged" if res["locked"] else "") + ".")
+    return _bets_page(request, day, [msg] + problems)
 
 
 def _close_loop():

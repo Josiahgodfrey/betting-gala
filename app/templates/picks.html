@@ -167,8 +167,8 @@
   <i>latest</i> snapshot. Only the <b>Collect near-close prices</b> action can write a <i>close</i>
   snapshot: it forces a fresh odds fetch for BET rows within 20 minutes before (or 10 minutes
   after) kickoff, once per fixture/day, capped at 10 calls per run and 30 per day. <b>Odds CLV</b>
-  is reference price / taken price &minus; 1; <b>no-vig CLV</b> is taken fair p &minus; reference
-  fair p. A <i>latest</i> snapshot is not a close; CLV falls back to it only when no forced pull
+  is taken price / reference price &minus; 1; <b>no-vig CLV</b> is reference fair p &minus; taken
+  fair p. Positive means you beat the close. A <i>latest</i> snapshot is not a close; CLV falls back to it only when no forced pull
   succeeded. ROI assumes one unit per bet at
   the recorded price and no commission; small samples are not evidence of profitability.
   Performance defaults to BET rows only; TRACK rows are logged for CLV but excluded from

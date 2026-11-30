@@ -10,6 +10,8 @@ artifacts/
 test-results/
 playwright-report/
 node_modules/
+SCRAPED-DATA/*.csv
+scraper/cache/
 *.log
 
 # Python

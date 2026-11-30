@@ -62,12 +62,28 @@ class CloserTests(unittest.TestCase):
         row = self.store.picks_with_clv()[0]
         self.assertEqual(row["ref_phase"], "close")
         self.assertAlmostEqual(row["ref_price"], 1.40)
-        self.assertAlmostEqual(row["odds_clv"], 1.40 / 1.30 - 1)
+        # Took 1.30, closed 1.40: the line drifted away, so CLV is negative.
+        self.assertAlmostEqual(row["odds_clv"], 1.30 / 1.40 - 1)
+        self.assertLess(row["odds_clv"], 0)
         self.assertTrue(self.store.close_attempted(1, self.day))
 
         again = collect_closes(self.store, p, now=self.now)
         self.assertEqual(again["stored"], 0)
         self.assertEqual(p.calls, [(1, True)])  # no second API call
+
+    def test_close_is_pinnacle_not_best_price(self):
+        self.quotes = {1: [
+            {"book": "Soft", "key": "O1.5", "price": 1.50},
+            {"book": "Soft", "key": "U1.5", "price": 2.40},
+            {"book": "Pinnacle", "key": "O1.5", "price": 1.36},
+            {"book": "Pinnacle", "key": "U1.5", "price": 3.20},
+        ]}
+        r = collect_closes(self.store, self.provider(), now=self.now)
+        self.assertEqual(r["stored"], 1)
+        row = self.store.picks_with_clv()[0]
+        self.assertEqual(row["ref_price"], 1.36)   # sharp close, not the 1.50 best price
+        snap_fair = (1 / 1.36) / (1 / 1.36 + 1 / 3.20)
+        self.assertAlmostEqual(row["ref_fair_p"], snap_fair, delta=0.01)
 
     def test_outside_window_is_skipped(self):
         p = self.provider(minutes=120)

@@ -6,7 +6,7 @@ show *scenarios* only, never a recommended stake.  No API calls happen here.
 """
 DEFAULT_MIN_EDGE = 0.02       # 2 percentage points of conservative edge
 DEFAULT_MIN_PRICE = 1.20      # avoid short-priced near-certainties
-DEFAULT_MAX_QUOTE_AGE = 3600  # seconds; matches the odds cache TTL
+DEFAULT_MAX_QUOTE_AGE = 3600  # seconds; quote freshness gate (Kambi TTL is 10 minutes)
 
 FLAT_STAKES = (0.0025, 0.005, 0.01)
 KELLY_SCENARIOS = (("Quarter Kelly", 0.25, 0.01), ("Half Kelly", 0.5, 0.02))
@@ -15,13 +15,12 @@ KELLY_SCENARIOS = (("Quarter Kelly", 0.25, 0.01), ("Half Kelly", 0.5, 0.02))
 def should_bet(*, edge, price, quote_age, min_edge=DEFAULT_MIN_EDGE,
                min_price=DEFAULT_MIN_PRICE, max_quote_age=DEFAULT_MAX_QUOTE_AGE,
                seen=None, fixture_id=None):
-    """Return (is_bet, reasons). One selection per match; reasons are short UI labels."""
+    """Return (is_bet, reasons). One selection per match; reasons are short UI labels.
+
+    A fixture is only marked as seen after it passes the price/edge/age checks, so a
+    later market for the same match is not suppressed by an earlier unusable row.
+    """
     reasons = []
-    if seen is not None and fixture_id is not None:
-        if fixture_id in seen:
-            reasons.append("one pick per match")
-        else:
-            seen.add(fixture_id)
     if price is None:
         reasons.append("no price")
     elif price < min_price:
@@ -32,7 +31,38 @@ def should_bet(*, edge, price, quote_age, min_edge=DEFAULT_MIN_EDGE,
         reasons.append(f"edge < {min_edge * 100:.1f}pp")
     if quote_age is None or quote_age > max_quote_age:
         reasons.append("stale quotes")
+    if not reasons and seen is not None and fixture_id is not None:
+        if fixture_id in seen:
+            reasons.append("one pick per match")
+        else:
+            seen.add(fixture_id)
     return (not reasons), reasons
+
+
+# Quota plan on API-Football's free tier (100/day, app guard 90):
+#   1 fixture list + up to 30 sharp BET checks + up to 30 near-close pulls = 61 calls.
+MAX_BETS_PER_DAY = 30      # distinct matches that may be BET on one day
+SHARP_CHECKS_PER_RUN = 30  # API-Football odds calls one /top run may spend on BET checks
+
+
+def sharp_check(*, p, ref, ref_age, min_edge=DEFAULT_MIN_EDGE,
+                max_quote_age=DEFAULT_MAX_QUOTE_AGE):
+    """Second BET condition: the edge must also hold against a sharp reference.
+
+    `ref` comes from pricing.reference_fair() on API-Football's multi-book quotes
+    (Pinnacle no-vig when quoted, else a consensus). A row that would BET against the
+    soft execution book alone is downgraded to TRACK unless the sharp edge also clears
+    `min_edge`. Missing or stale references fail closed. Returns (ok, reason).
+    """
+    if ref is None:
+        return False, "no sharp reference"
+    if ref_age is None or ref_age > max_quote_age:
+        return False, "stale sharp reference"
+    sharp_edge = p - ref["fair_p"]
+    label = ref["book"]
+    if sharp_edge < min_edge:
+        return False, f"{label} edge {sharp_edge * 100:.1f}pp < {min_edge * 100:.1f}pp"
+    return True, f"{label} edge {sharp_edge * 100:.1f}pp"
 
 
 def kelly_fraction(p, price, fraction, cap):

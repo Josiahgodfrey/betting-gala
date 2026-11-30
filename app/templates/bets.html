@@ -1,0 +1,163 @@
+{% extends "base.html" %}
+{% set active = 'bets' %}
+{% block title %}My bets - 1X2 Predictor{% endblock %}
+{% block width %}w-wide{% endblock %}
+
+{% block styles %}
+<style>
+  .day-nav{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
+  .day-nav a.step{display:inline-flex;align-items:center;height:36px;padding:0 12px;border:1px solid #c9d3e0;
+                  border-radius:var(--radius-sm);background:var(--surface);color:var(--ink);font-weight:600}
+  .day-nav a.step:hover{background:var(--surface-2);text-decoration:none}
+  .mine td{white-space:nowrap}
+  .mine td.reason{white-space:normal;min-width:150px;max-width:240px;font-size:12.5px}
+  .mine td input[type=number],.mine td input:not([type]){width:84px;height:32px;text-align:right}
+  .mine td:first-child,.mine th:first-child{text-align:center;width:44px}
+  tr:has(input[name=bet]:checked)>td{background:var(--good-soft)!important}
+  tr:has(input[name=bet]:checked)>td:first-child{box-shadow:inset 3px 0 0 var(--good)}
+  tr.locked>td{color:var(--muted)}
+  .lock{font-size:11px;color:var(--muted);display:block}
+  .save-bar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:14px}
+  .won{color:var(--good-ink);font-weight:650} .lost{color:var(--bad-ink)}
+</style>
+{% endblock %}
+
+{% macro money(v) %}{% if v is none %}-{% else %}<span class="{{ 'pos' if v > 0 else ('neg' if v < 0 else '') }}">{{ '%+.2f'|format(v) }}</span>{% endif %}{% endmacro %}
+{% macro pct(v) %}{% if v is none %}-{% else %}<span class="{{ 'pos' if v > 0 else ('neg' if v < 0 else '') }}">{{ '%+.1f'|format(v * 100) }}%</span>{% endif %}{% endmacro %}
+
+{% block content %}
+<div class="page-head">
+  <h1>My bets <span class="muted">(what you actually placed, day by day)</span></h1>
+  <p class="lead">Tick the logged picks you really bet, with your stake and the price you got. Results settle
+    automatically from the pick log. Settled picks are locked so a record can never be edited in hindsight.</p>
+</div>
+
+<section class="card">
+  <div class="day-nav">
+    <a class="step" href="/bets?date={{ prev_day }}" aria-label="Previous day">&larr; {{ prev_day }}</a>
+    <form method="get" action="/bets" class="toolbar">
+      <div class="field">
+        <label for="bets-date">Day</label>
+        <input type="date" id="bets-date" name="date" value="{{ day }}" required>
+      </div>
+      <button>Show day</button>
+    </form>
+    <a class="step" href="/bets?date={{ next_day }}" aria-label="Next day">{{ next_day }} &rarr;</a>
+    <span class="grow" style="flex:1"></span>
+    <a href="/top?date={{ day }}">Rank this day on Top picks &rarr;</a>
+  </div>
+</section>
+
+{% for m in messages %}
+  {% if loop.first %}<p class="banner info">{{ m }}</p>{% else %}<p class="err">{{ m }}</p>{% endif %}
+{% endfor %}
+
+<section class="card" aria-labelledby="day-h">
+  <div class="card-head">
+    <h2 id="day-h">Bets for {{ day }}</h2>
+    <span class="chip">{{ rows|length }} logged pick{{ 's' if rows|length != 1 }}</span>
+    <span class="chip chip-good"><span class="dot"></span>{{ day_summary.n }} placed</span>
+    <span class="spacer"></span>
+    <span class="muted small">Only priced picks are logged. Stake is in units; leave “Your price” blank to use the logged price.</span>
+  </div>
+  {% if rows %}
+  <form method="post" action="/bets">
+    <input type="hidden" name="date" value="{{ day }}">
+    <div class="wrap-bets scroll tall">
+    <table class="mine">
+      <thead><tr><th>Bet</th><th>League</th><th>Match</th><th>Market</th>
+        <th>Decision</th><th>Reason</th><th class="num">Logged price</th><th class="num">Your price</th>
+        <th class="num">Stake</th><th class="num">Edge</th><th class="num">CLV (your price)</th><th>Result</th><th class="num">P/L</th></tr></thead>
+      <tbody>
+      {% for r in rows %}
+      <tr class="{{ 'locked' if r.locked }}">
+        <td><input type="checkbox" name="bet" value="{{ r.id }}" {{ 'checked' if r.placed }} {{ 'disabled' if r.locked }}
+                   aria-label="I placed {{ r.home }} vs {{ r.away }} {{ r.market_key }}">
+            {% if r.locked %}<span class="lock">locked</span>{% endif %}</td>
+        <td><span class="code">{{ r.league }}</span></td>
+        <td>{{ r.home }} vs {{ r.away }}</td>
+        <td><b class="mono">{{ r.market_key }}</b></td>
+        <td><span class="pill {{ 'pill-bet' if not r.no_bet else 'pill-track' }}">{{ 'BET' if not r.no_bet else 'TRACK' }}</span></td>
+        <td class="muted reason">{{ r.reason or '-' }}</td>
+        <td class="num">{{ r.price|round(2) if r.price else '-' }}<span class="muted small"> {{ r.book or '' }}</span></td>
+        <td class="num"><input name="price_{{ r.id }}" inputmode="decimal" value="{{ r.my_price if r.placed and r.my_price != r.price else '' }}"
+                   placeholder="{{ r.price|round(2) if r.price }}" {{ 'disabled' if r.locked }} aria-label="Price you got"></td>
+        <td class="num"><input type="number" name="stake_{{ r.id }}" value="{{ r.stake if r.stake is not none else 1 }}"
+                   min="0.01" max="1000" step="any" {{ 'disabled' if r.locked }} aria-label="Stake in units"></td>
+        <td class="num {{ 'pos' if r.edge is not none and r.edge >= 0 else ('neg' if r.edge is not none else '') }}">{{ ((r.edge*100)|round(1) ~ 'pp') if r.edge is not none else '-' }}</td>
+        <td class="num">{{ pct(r.display_clv) if r.display_clv is not none else '-' }}</td>
+        <td>{% if r.won is not none %}<span class="{{ 'won' if r.won else 'lost' }}">{{ 'Won' if r.won else 'Lost' }}</span>{% else %}<span class="pill pill-open">Open</span>{% endif %}</td>
+        <td class="num">{{ money(r.pnl) if r.placed else '' }}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    <div class="save-bar">
+      <button class="primary">Save my bets</button>
+      <span class="muted small">Unticking an open pick removes it; settled picks cannot be added or removed.</span>
+    </div>
+  </form>
+  {% else %}
+  <div class="empty"><b>No picks logged for {{ day }}</b>
+    Run <a href="/top?date={{ day }}">Top picks for this day</a> first; every priced row is logged and can then be chosen here.</div>
+  {% endif %}
+</section>
+
+<div class="grid-2" style="margin-top:16px">
+  <section class="card" aria-labelledby="sum-h">
+    <h2 id="sum-h" style="margin-bottom:12px">Day result</h2>
+    <div class="stats">
+      <div class="stat"><span class="label">Placed</span><div class="value">{{ day_summary.n }}</div>
+        <div class="sub">{{ day_summary.open }} open &middot; {{ day_summary.track }} TRACK</div></div>
+      <div class="stat"><span class="label">Won</span><div class="value">{{ day_summary.wins }} / {{ day_summary.settled }}</div>
+        <div class="sub">settled bets</div></div>
+      <div class="stat"><span class="label">P/L (units)</span><div class="value">{{ money(day_summary.pnl) }}</div>
+        <div class="sub">staked {{ '%.2f'|format(day_summary.staked) }}</div></div>
+      <div class="stat"><span class="label">ROI</span><div class="value">{{ pct(day_summary.roi) }}</div>
+        <div class="sub">stake-weighted</div></div>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="vs-h">
+    <h2 id="vs-h" style="margin-bottom:12px">You vs the system</h2>
+    <div class="scroll">
+    <table>
+      <thead><tr><th></th><th class="num">Settled</th><th class="num">Hit rate</th><th class="num">ROI</th><th class="num">Avg CLV</th></tr></thead>
+      <tbody>
+        <tr><td><b>My bets</b> <span class="muted small">(stake-weighted, your prices)</span></td><td class="num">{{ overall.settled }}</td>
+          <td class="num">{{ (overall.hit_rate*100)|round(1) ~ '%' if overall.hit_rate is not none else '-' }}</td>
+          <td class="num">{{ pct(overall.roi) }}</td><td class="num">{{ pct(overall.clv) }}</td></tr>
+        <tr><td><b>System BET rows</b> <span class="muted small">(1 unit flat, logged prices)</span></td><td class="num">{{ system.n }}</td>
+          <td class="num">{{ (system.hit_rate*100)|round(1) ~ '%' if system.hit_rate is not none else '-' }}</td>
+          <td class="num">{{ pct(system.roi) }}</td><td class="num">{{ pct(system.odds_clv) }}</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p class="note">Fewer than 30 settled bets is too few to judge either line. If you place TRACK rows
+      ({{ overall.track }} so far), your record is no longer a test of the system's BET gate.</p>
+  </section>
+</div>
+
+<section class="card" aria-labelledby="hist-h" style="margin-top:16px">
+  <div class="card-head"><h2 id="hist-h">All my bets by day</h2>
+    <span class="chip">{{ overall.n }} placed &middot; {{ overall.settled }} settled</span></div>
+  {% if history %}
+  <div class="scroll">
+  <table class="auto">
+    <thead><tr><th>Day</th><th class="num">Placed</th><th class="num">TRACK</th><th class="num">Open</th>
+      <th class="num">Won</th><th class="num">Staked</th><th class="num">P/L</th><th class="num">ROI</th></tr></thead>
+    <tbody>
+    {% for h in history %}
+    <tr class="{{ 'pick' if h.day == day }}"><td><a href="/bets?date={{ h.day }}">{{ h.day }}</a></td><td class="num">{{ h.n }}</td>
+      <td class="num">{{ h.track }}</td><td class="num">{{ h.open }}</td><td class="num">{{ h.wins }} / {{ h.settled }}</td>
+      <td class="num">{{ '%.2f'|format(h.staked) }}</td><td class="num">{{ money(h.pnl) }}</td><td class="num">{{ pct(h.roi) }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <div class="empty"><b>No bets recorded yet</b>Pick a day above and tick the matches you placed.</div>
+  {% endif %}
+</section>
+{% endblock %}

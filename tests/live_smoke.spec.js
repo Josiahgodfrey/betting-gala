@@ -165,6 +165,18 @@ test('manual predict form returns probabilities and slips', async ({ page }) => 
   await page.screenshot({ path: 'artifacts/predict.png', fullPage: true });
 });
 
+test('my bets page lists a day of logged picks to choose from', async ({ page }) => {
+  // Render only: saving would write into the real my_bets record.
+  await page.goto(`${BASE}/bets?date=${DATE}`);
+  await expect(page.getByRole('heading', { name: /^My bets/ })).toBeVisible();
+  await expect(page.getByRole('heading', { name: `Bets for ${DATE}` })).toBeVisible();
+  expect(await page.locator('input[name="bet"]').count()).toBeGreaterThan(0);
+  await expect(page.getByRole('button', { name: /Save my bets/ })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /You vs the system/ })).toBeVisible();
+  await expect(page.locator('.err')).toHaveCount(0);
+  await page.screenshot({ path: 'artifacts/bets.png', fullPage: true });
+});
+
 // Last: this clears cached model fits, so keep it after the timing-sensitive pages.
 test('reload CSVs reports played rows without API calls', async ({ page }) => {
   test.setTimeout(120000);

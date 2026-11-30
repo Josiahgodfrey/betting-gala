@@ -101,6 +101,14 @@ class Store:
             );
             CREATE INDEX IF NOT EXISTS idx_close_attempts_at ON close_attempts(attempted_at);
             CREATE INDEX IF NOT EXISTS idx_picks_day ON picks(day);
+            -- Bets the user actually placed, chosen from the logged picks. The pick row
+            -- stays immutable; stake and the price really obtained live here.
+            CREATE TABLE IF NOT EXISTS my_bets (
+              pick_id INTEGER PRIMARY KEY REFERENCES picks(id),
+              stake REAL NOT NULL DEFAULT 1,
+              price REAL,
+              placed_at TEXT NOT NULL
+            );
             """)
             cols = {r[1] for r in c.execute("PRAGMA table_info(picks)")}
             if "reason" not in cols:
@@ -141,6 +149,12 @@ class Store:
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                       (day, fixture_id, league, home, away, market_key, price, book,
                        model_p, fair_p, edge, int(bool(no_bet)), reason or "", _now()))
+
+    def bet_fixtures(self, day):
+        """Fixture ids already logged as BET for a day (the daily BET cap counts these)."""
+        with self._conn() as c:
+            return {r[0] for r in c.execute(
+                "SELECT DISTINCT fixture_id FROM picks WHERE day=? AND no_bet=0", (day,))}
 
     def close_candidates(self, lo_day, hi_day):
         """BET rows in the date window that still lack a collector-sourced close."""
@@ -216,10 +230,13 @@ class Store:
         """
         with self._conn() as c:
             rows = [dict(r) for r in c.execute(sql)]
+        # Positive CLV = you beat the close: the price you took is longer than the
+        # reference, and the reference's no-vig probability for your side is higher
+        # than it was when you took it (the market moved toward your pick).
         for r in rows:
             taken, ref = r.get("taken_price"), r.get("ref_price")
-            r["odds_clv"] = ref / taken - 1.0 if taken and ref else None
-            r["novig_clv"] = (r["taken_fair_p"] - r["ref_fair_p"]
+            r["odds_clv"] = taken / ref - 1.0 if taken and ref else None
+            r["novig_clv"] = (r["ref_fair_p"] - r["taken_fair_p"]
                               if r.get("taken_fair_p") is not None and r.get("ref_fair_p") is not None
                               else None)
         return rows
@@ -240,3 +257,79 @@ class Store:
             "novig_clv": sum(noc) / len(noc) if noc else None,
             "beat_close": sum(1 for x in clv if x > 0) / len(clv) if clv else None,
         }
+
+    # --- the user's own bets -----------------------------------------------------
+    def set_my_bets(self, day, selections):
+        """Replace the placed-bet set for one day.
+
+        selections: {pick_id: (stake, price_or_None)}. Settled picks are locked: they
+        can be neither added nor removed nor edited, so results cannot be chosen in
+        hindsight. Returns counts {added, updated, removed, locked}.
+        """
+        out = {"added": 0, "updated": 0, "removed": 0, "locked": 0}
+        with self._conn() as c:
+            picks = {r["id"]: r["won"] for r in c.execute(
+                "SELECT id, won FROM picks WHERE day=?", (day,))}
+            existing = {r[0] for r in c.execute(
+                "SELECT mb.pick_id FROM my_bets mb JOIN picks p ON p.id=mb.pick_id WHERE p.day=?",
+                (day,))}
+            settled = {pid for pid, won in picks.items() if won is not None}
+            for pid in existing - set(selections):
+                if pid in settled:
+                    out["locked"] += 1
+                    continue
+                c.execute("DELETE FROM my_bets WHERE pick_id=?", (pid,))
+                out["removed"] += 1
+            for pid, (stake, price) in selections.items():
+                if pid not in picks:
+                    continue  # not a pick of this day
+                if pid in settled:
+                    # Any attempt to reselect an already-settled pick is refused and
+                    # reported, even when it was already in the saved set.
+                    out["locked"] += 1
+                    continue
+                if pid in existing:
+                    c.execute("UPDATE my_bets SET stake=?, price=? WHERE pick_id=?",
+                              (stake, price, pid))
+                    out["updated"] += 1
+                else:
+                    c.execute("INSERT INTO my_bets (pick_id, stake, price, placed_at) VALUES (?,?,?,?)",
+                              (pid, stake, price, _now()))
+                    out["added"] += 1
+        return out
+
+    def my_bets(self):
+        """Placed bets joined to their pick, CLV and result, with P/L in stake units."""
+        with self._conn() as c:
+            mine = {r["pick_id"]: dict(r) for r in c.execute("SELECT * FROM my_bets")}
+        rows = []
+        for r in self.picks_with_clv():
+            mb = mine.get(r["id"])
+            if not mb:
+                continue
+            price = mb["price"] or r["price"]
+            stake = mb["stake"]
+            row = dict(r, stake=stake, my_price=price, placed_at=mb["placed_at"])
+            row["pnl"] = (None if r["won"] is None
+                          else stake * (price - 1.0) if r["won"] else -stake)
+            # CLV of the price you actually got against the same reference.
+            row["my_clv"] = price / r["ref_price"] - 1.0 if r.get("ref_price") else None
+            rows.append(row)
+        return rows
+
+
+def summarise_bets(rows):
+    """Stake-weighted results for a list of my_bets() rows."""
+    settled = [r for r in rows if r["pnl"] is not None]
+    staked = sum(r["stake"] for r in settled)
+    pnl = sum(r["pnl"] for r in settled)
+    clv = [r["my_clv"] for r in rows if r.get("my_clv") is not None]
+    return {
+        "n": len(rows), "settled": len(settled), "open": len(rows) - len(settled),
+        "wins": sum(1 for r in settled if r["won"]),
+        "hit_rate": (sum(1 for r in settled if r["won"]) / len(settled)) if settled else None,
+        "staked": staked, "pnl": pnl if settled else None,
+        "roi": pnl / staked if staked else None,
+        "clv": sum(clv) / len(clv) if clv else None, "clv_n": len(clv),
+        "track": sum(1 for r in rows if r["no_bet"]),
+    }

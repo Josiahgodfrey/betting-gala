@@ -9,5 +9,7 @@ venv/
 .env
 cache/
 storage/
+SCRAPED-DATA/
+scraper/cache/
 idea.txt
 .DS_Store

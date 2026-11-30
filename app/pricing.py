@@ -141,3 +141,45 @@ def conservative_fair(fair_by_method, key):
     values = [fair_by_method[m].get(key, {}).get("p") for m in fair_by_method]
     values = [v for v in values if v is not None]
     return max(values) if values else None
+
+
+SHARP_BOOK = "Pinnacle"
+
+
+def _reference(prices, key, book):
+    fair = {m: market_fair_probs(prices, m) for m in ("multiplicative", CONSERVATIVE)}
+    p = conservative_fair(fair, key)
+    if p is None or key not in prices:
+        return None
+    base = fair["multiplicative"].get(key, {})
+    return {"book": book, "price": prices[key], "fair_p": p,
+            "base_p": base.get("p"), "overround": base.get("overround")}
+
+
+def reference_fair(quotes, key, sharp=SHARP_BOOK):
+    """Sharp no-vig reference for one market key from a multi-book quote list.
+
+    Prefers the sharp book's own complete market (Pinnacle's margin is low and its
+    prices are the usual closing-line benchmark). Otherwise uses a consensus: the
+    median price per outcome across books, devigged as one market. Returns
+    {book, price, fair_p, base_p, overround} or None when no complete market exists.
+    """
+    by_book = {}
+    for q in quotes or []:
+        prices = by_book.setdefault(q["book"], {})
+        prices[q["key"]] = max(prices.get(q["key"], 0), q["price"])
+    if sharp in by_book:
+        ref = _reference(by_book[sharp], key, sharp)
+        if ref:
+            return ref
+    if not by_book:
+        return None
+    per_key = {}
+    for prices in by_book.values():
+        for k, v in prices.items():
+            per_key.setdefault(k, []).append(v)
+    median = {k: sorted(v)[len(v) // 2] if len(v) % 2 else
+              (sorted(v)[len(v) // 2 - 1] + sorted(v)[len(v) // 2]) / 2
+              for k, v in per_key.items()}
+    label = next(iter(by_book)) if len(by_book) == 1 else f"consensus ({len(by_book)} books)"
+    return _reference(median, key, label)

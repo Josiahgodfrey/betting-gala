@@ -56,6 +56,87 @@ docker compose up --build -d
 
 `DATA_DIR` can point the app at another folder of football-data.co.uk CSVs and ZIPs.
 
+## Historical enrichment scraper (soccerdata)
+
+Full reference: [SCRAPER.md](SCRAPER.md).
+
+`soccerdata` is an optional research tool, not a runtime dependency. The web image stays
+lean; the scraper has its own dependency file and image. Two sources are supported:
+
+* **ESPN (default)** — match sheets with possession, shots, shots on target, corners,
+  cards, fouls, passes, pass completion and saves for the five big European leagues.
+  The scraper uses `soccerdata`'s schedule feed and cached HTTP layer, plus a small
+  compatibility parser for ESPN's current summary JSON because
+  `soccerdata.ESPN.read_matchsheet()` no longer matches that payload.
+* **Understat (`--source understat`)** — xG, non-penalty xG, PPDA, deep completions and
+  expected points. At the time of writing Understat serves a maintenance page, so this
+  source fails cleanly with exit code 2 and caches nothing; retry later when it recovers.
+
+`MatchHistory` is skipped because it is the same football-data.co.uk source we already
+bake in, and FBref is left out for now because it needs Selenium/Chrome.
+
+The scraper writes `SCRAPED-DATA/enriched_matches.csv` with one row per match and these
+stable keys: `Div, Season, Date, HomeTeam, AwayTeam`. Every row also records `Source`,
+`SourceGameId` and `HasData`. Team names are canonicalised against the existing
+CSV/ZIP history using `scraper/config/teamname_replacements.json`; unknown names are
+kept but counted in the summary. Duplicate matches are collapsed by keeping the row
+with the richest feature profile. The app's model, ranking, gate and backtests are
+**unchanged**: scraped fields are written separately until a locked holdout evaluation
+shows they help.
+
+### Run locally
+
+```sh
+python -m pip install -r scraper/requirements.txt
+python -m scraper.soccerdata_scraper --source espn --seasons all
+```
+
+Useful options:
+
+```sh
+python -m scraper.soccerdata_scraper \
+  --source espn \
+  --seasons 2023/2024 2024/2025 \
+  --leagues "ENG-Premier League" "ESP-La Liga" \
+  --output SCRAPED-DATA/enriched_matches.csv \
+  --cache-dir storage/soccerdata \
+  --force-cache
+```
+
+`--seasons all` means every season from 2014/15 onward. `2024`, `2024/2025` and `2425`
+all mean the 2024/25 season. Raw downloads are cached under `storage/soccerdata`
+(ignored by Git and Docker, or `SOCCERDATA_DIR` when set) so repeated runs are cheap;
+use `--no-store` to avoid writing raw downloads. No API keys are read or logged.
+
+### Run with Docker
+
+```sh
+docker build -f scraper/Dockerfile -t betting-gala-scraper .
+docker run --rm \
+  -v "$PWD/SCRAPED-DATA:/scraper/SCRAPED-DATA" \
+  -v "$PWD/FOOTBALL-DATA:/scraper/FOOTBALL-DATA:ro" \
+  -v "$PWD/storage:/scraper/cache" \
+  betting-gala-scraper \
+  --source espn \
+  --seasons all \
+  --output /scraper/SCRAPED-DATA/enriched_matches.csv
+```
+
+Mounting `FOOTBALL-DATA/` lets the scraper canonicalise against the exact team names
+the app uses. The mount is optional; the committed alias file still applies. On Git
+Bash for Windows, prefix the `docker run` command with `MSYS_NO_PATHCONV=1` so
+`/scraper/...` arguments are not path-converted.
+
+### Tests
+
+```sh
+python -m unittest tests/test_soccerdata_scraper.py
+```
+
+The tests normalise synthetic ESPN and Understat frames, parse ESPN summary JSON, check
+season parsing and deduplication, verify alias merging, and assert that environment
+secrets cannot leak into the output.
+
 ## Live fixtures and odds
 
 Add your keys to `.env` (they are passed into the container at runtime, never baked
@@ -76,21 +157,38 @@ not selectable. The page
 shows the mapped/other count, preselects mapped rows, and offers **Model-mapped only**
 and **Select all visible** filters so hidden rows cannot stay selected.
 
-**Predict selected** fetches the best available bookmaker price for each selected
-match and feeds it into the model and the slip generator. API-Football's free plan
-allows 100 requests/day: one call for the fixture list plus one per selected match.
-Responses are cached (fixtures 15 min, odds 1 hour) and a daily counter stops at 90
-calls. Only mapped fixtures are preselected; a run is capped at 50 matches.
+**Predict selected** fetches the bookmaker price for each selected match and feeds it
+into the model and the slip generator. Only mapped fixtures are preselected; a run is
+capped at 60 matches.
+
+**Execution prices: Kambi / Unibet.** Every live price shown and logged by `/top` and
+Predict selected comes from Kambi's public offering feed (`app/kambi.py`, the maintained
+replacement for the retired `soccerapi` package). It needs no key and has no daily quota;
+requests are paced (0.4 s) and cached for 10 minutes. One request per match returns 1X2,
+double chance, BTTS, every goal line (0.5–8.5) and every corner line. `app/odds.py` maps
+each API-Football fixture to its Kambi event (league path + both team names + kickoff
+within 90 minutes) and remembers the mapping. Started/in-play Kambi events are skipped,
+so a logged price is always pre-match. API-Football supplies the fixture list and final
+scores (one cached call per day); its multi-book odds are used only for the sharp check
+and the near-close pull described below — the near-close collector deliberately does
+**not** use Kambi, because CLV needs a sharp benchmark rather than the execution book.
+Odds already cached from API-Football stay readable offline (disk only, no quota): past
+days and logged picks keep their prices, and a Kambi outage degrades to stale-but-labelled
+cache quotes. Prices are a single book's (Unibet), and Kambi does not currently list
+Belgium's top flight (`B1`). Two narrow, quota-capped uses of API-Football's multi-book
+odds keep the evidence honest: the **sharp check** before any BET and the **near-close
+pull** for CLV (both below). At most **30 matches a day can be BET**, so the worst case is
+1 fixture list + 30 sharp checks + 30 closes = 61 calls a day, inside the 90-call guard.
 
 The provider's real quota can be lower than the app's internal guard because the key may
 be shared with other tools. If API-Football reports that the day is exhausted, the app
-records a date-scoped marker and serves cached fixtures/odds rather than showing nothing.
+records a date-scoped marker and serves cached fixtures rather than showing nothing.
 Stale quotes are still aged honestly, so they cannot pass the BET gate, and forced
 near-close pulls are skipped instead of reusing a stale price as a closing line.
 
 ### Top picks
 
-Open `/top`, choose a date and a maximum of 1–50 matches, then press **Rank matches**.
+Open `/top`, choose a date and a maximum of 1–60 matches, then press **Rank matches**.
 For every fixture that maps to your CSV data the model picks its strongest goal market
 (1/X/2, double chance, over/under or BTTS). Matches are **shortlisted by that model
 probability** — so odds are fetched only for the shortlist — and the displayed rows are
@@ -120,8 +218,17 @@ with the reason for every row:
 
 - conservative edge ≥ **Min edge (pp)**, default **2pp**;
 - taken price ≥ **Min price**, default **1.20**;
-- quotes no older than one hour (the odds cache TTL);
+- quotes no older than one hour (a freshness gate; Kambi's own cache TTL is 10 minutes);
 - one selection per match, so no correlated same-match markets.
+- **sharp check:** a row that passes the above against Unibet (the execution price) must
+  also clear the same min edge against a sharp reference from API-Football's multi-book
+  odds — Pinnacle's no-vig price when Pinnacle quotes the market, otherwise a median-price
+  consensus. Missing or older-than-one-hour references fail closed (TRACK). At most 30
+  such API-Football calls per `/top` run, cached for an hour; the reason column shows the
+  result, e.g. `Pinnacle edge 3.1pp` or `Pinnacle edge 0.8pp < 2.0pp`.
+- **daily cap:** at most **30 distinct matches** may be BET per day (counted from the pick
+  log, so reloads do not double-count). Further qualifying rows are TRACK with
+  `daily BET cap (30) reached`, which keeps every BET within the sharp-check and close budget.
 
 TRACK rows are still logged for CLV but excluded from hit rate and ROI on `/picks`.
 The **Stake %** column and scenario table are illustrative only: flat 0.25/0.5/1% and
@@ -129,9 +236,9 @@ quarter/half Kelly capped at 1%/2% per match. Full Kelly is deliberately not sho
 bankroll value is never stored, and the page carries set-your-own-limits language. This
 is not staking advice.
 
-Odds are cached for an hour, so a re-run costs no extra API calls. The free plan allows
-only 10 requests/minute, so the first run with 40–50 matches takes a few minutes while
-requests are paced; the page notes this.
+Odds are cached for 10 minutes and cost no API-Football quota, so a cold run with 40–50
+matches takes under a minute. Matches Kambi does not price yet (lower leagues often open
+their main markets close to kickoff) are listed as TRACK with "no price".
 
 Unit tests: `python -m unittest tests/test_pricing.py tests/test_betting.py tests/test_store.py tests/test_evaluation.py`.
 
@@ -152,8 +259,9 @@ baked into the image):
 - a pick row, deduplicated by day + fixture + market, including its BET/TRACK decision and reason.
 
 `/picks` shows the log, decision/reason, settled results, ROI at one unit flat (no commission),
-**odds CLV** (close/latest price ÷ taken price − 1) and **no-vig CLV** (taken fair p −
-reference fair p). Performance defaults to BET rows; TRACK rows can be included in the CLV
+**odds CLV** (taken price ÷ close/latest price − 1) and **no-vig CLV** (reference fair p −
+taken fair p). Both are positive when you beat the close: you took a longer price than the
+closing line, and the market moved toward your pick. Performance defaults to BET rows; TRACK rows can be included in the CLV
 diagnostics with the checkbox. **Refresh results** settles finished picks from fixture lists
 already cached for up to seven days with unresolved picks.
 
@@ -174,8 +282,12 @@ Unit tests for the log: `python -m unittest tests/test_store.py`.
 ### Near-close snapshots
 
 `app/closer.py` is the only writer of `close` snapshots. **Collect near-close prices** on
-`/picks` (or `POST /snapshots/collect`) forces a fresh odds fetch — bypassing the one-hour
-cache — for BET rows whose kickoff is within 20 minutes before or 10 minutes after now.
+`/picks` (or `POST /snapshots/collect`) forces a fresh API-Football odds fetch — bypassing
+the cache — for BET rows whose kickoff is within 20 minutes before or 10 minutes after now.
+The stored close is a **sharp reference**, not the best price: Pinnacle's price and no-vig
+probability when Pinnacle quotes the market, otherwise a median-price consensus across
+books (the `Book` column says which). CLV therefore compares the Unibet price you took
+with a sharp close.
 It stores the raw quotes, timestamp, book and devigged fair probability, and records one
 attempt per fixture/day even on failure, so retries cannot silently spend quota.
 
@@ -260,7 +372,7 @@ uvicorn app.main:app --reload    # http://127.0.0.1:8000
 - **Predict:** add match rows (league, home, away), optionally enter bookmaker 1/X/2
   odds, set slip count and market weight (`0` = model only, `1` = odds only), then
   press Predict.
-- **Top picks:** `/top` ranks up to 50 matches for a day by each match's best
+- **Top picks:** `/top` ranks up to 60 matches for a day by each match's best
   goal-market probability, with live odds and EV.
 - **Market value finder:** `/match` shows every market with fair odds; enter the
   bookmaker's odds to see expected value (+5% or more is highlighted).

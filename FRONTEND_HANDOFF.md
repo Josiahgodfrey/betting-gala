@@ -185,7 +185,7 @@ Do not rename these. If you refactor into includes/macros, pass them through unc
 | Variable | Meaning |
 |---|---|
 | `day` | Selected date `YYYY-MM-DD` |
-| `max_n` | Shortlist size, 1–50 |
+| `max_n` | Shortlist size, 1–60 |
 | `min_fair`, `min_edge`, `min_price`, `bankroll`, `rank_by` | Control values |
 | `rows` | Ranked row dicts: `league/home/away/time/key/label/p/price/fair/ev/edge/market_p/base_p/book/margin/no_bet/reason/stake/id` |
 | `scenarios` | `{name, n, per_bet_pct, total_pct, total, max_match_pct, note}` |

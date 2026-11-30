@@ -30,8 +30,8 @@
       <input type="date" id="date" name="date" value="{{ day }}" required>
     </div>
     <div class="field">
-      <label for="max_n">Matches (max 50)</label>
-      <input type="number" id="max_n" name="max_n" value="{{ max_n }}" min="1" max="50">
+      <label for="max_n">Matches (max 60)</label>
+      <input type="number" id="max_n" name="max_n" value="{{ max_n }}" min="1" max="60">
     </div>
     <div class="field">
       <label for="min_fair" title="Ignore markets whose model fair odds are below this price">Min fair odds</label>
@@ -60,14 +60,14 @@
     <span class="grow"></span>
     <span class="chip">{{ available }} eligible &middot; odds fetched only for {{ rows|length }}</span>
   </form>
-  <p class="muted small" style="margin:10px 0 0">A cold run can take a while: the free API plan is paced, and results are cached for an hour.</p>
+  <p class="muted small" style="margin:10px 0 0">Prices come from the Unibet odds feed (Kambi): no daily quota, requests are paced and cached for 10 minutes, so a cold run takes under a minute.</p>
 </section>
 
 {% if errors %}
 <p class="err">{{ errors|length }} issue(s): {{ errors[0] }}{% if errors|length > 1 %} (+{{ errors|length - 1 }} more){% endif %}</p>
 {% endif %}
 {% if unpriced %}
-<p class="banner info">{{ unpriced }} match(es) had no cached odds while the provider daily limit was active; they cannot pass the BET gate.</p>
+<p class="banner info">{{ unpriced }} match(es) are not priced by the odds feed yet; they are listed but cannot pass the BET gate.</p>
 {% endif %}
 
 {% if rows %}
@@ -77,6 +77,7 @@
     <span class="chip chip-good"><span class="dot"></span>{{ rows|rejectattr('no_bet')|list|length }} BET</span>
     <span class="chip chip-muted">{{ rows|selectattr('no_bet')|list|length }} TRACK</span>
     <span class="spacer"></span>
+    <a href="/bets?date={{ day }}">Choose my bets for {{ day }} &rarr;</a>
     <div class="legend">
       <span><span class="pill pill-bet">BET</span> passes every gate</span>
       <span><span class="pill pill-track">TRACK</span> logged for CLV only</span>
@@ -158,9 +159,8 @@
     uses the raw best price, so it still contains margin — read edge first.
     A <b>BET</b> requires edge &ge; {{ (min_edge*100)|round(1) }}pp, price &ge; {{ min_price|round(2) }},
     one selection per match, and quotes no older than one hour. Anything else is <b>TRACK</b>:
-    logged for CLV but excluded from performance. Corners and cards are excluded. The free API
-    plan paces requests at 10/minute, so a cold run with 40&ndash;50 matches takes a few minutes;
-    results are cached for an hour.
+    logged for CLV but excluded from performance. Corners and cards are excluded. All prices come from one book (Unibet, via the Kambi feed),
+    cached for 10 minutes; fixtures and results still come from API-Football.
   </p>
 </section>
 {% else %}

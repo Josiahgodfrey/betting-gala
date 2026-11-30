@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from app.store import Store, market_won
+from app.store import Store, market_won, summarise_bets
 
 
 class MarketWonTests(unittest.TestCase):
@@ -57,7 +57,17 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(row["taken_book"], "BookA")
         self.assertEqual(row["ref_price"], 1.20)  # latest replaced, pick did not
         self.assertEqual(row["ref_phase"], "latest")
-        self.assertAlmostEqual(row["odds_clv"], 1.20 / 1.30 - 1.0)
+        # Took 1.30, line shortened to 1.20: the pick beat the close (positive CLV).
+        self.assertAlmostEqual(row["odds_clv"], 1.30 / 1.20 - 1.0)
+        self.assertGreater(row["odds_clv"], 0)
+        self.assertAlmostEqual(row["novig_clv"], 0.77 - 0.75)  # fair p rose toward the pick
+
+    def test_bet_fixtures_counts_distinct_bet_matches_per_day(self):
+        s = self.store
+        s.record_pick("2026-11-30", 1, "L", "A", "B", "O1.5", 1.30, "Unibet", 0.8, 0.75, 0.05, False)
+        s.record_pick("2026-11-30", 2, "L", "C", "D", "1X", 1.40, "Unibet", 0.8, 0.70, 0.10, True)
+        s.record_pick("2026-12-01", 3, "L", "E", "F", "O2.5", 1.90, "Unibet", 0.6, 0.52, 0.08, False)
+        self.assertEqual(s.bet_fixtures("2026-11-30"), {1})   # TRACK and other days excluded
 
     def test_pick_dedup_and_settlement(self):
         s = self.store
@@ -88,6 +98,74 @@ class StoreTests(unittest.TestCase):
                             "away_goals": 0}])
         self.assertEqual(s.summary()["n"], 0)
         self.assertEqual(s.summary(bets_only=False)["n"], 1)
+
+
+class MyBetsTests(unittest.TestCase):
+    DAY = "2026-11-30"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.s = Store(self.tmp.name)
+        for fid, key, price, no_bet in ((1, "O1.5", 1.30, False), (2, "1X", 1.40, True),
+                                        (3, "O2.5", 1.90, False)):
+            self.s.record_pick(self.DAY, fid, "L", f"H{fid}", f"A{fid}", key, price,
+                               "Unibet", 0.8, 0.7, 0.05, no_bet)
+        self.ids = {r["fixture_id"]: r["id"] for r in self.s.picks_with_clv()}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_choose_update_and_remove(self):
+        i = self.ids
+        r = self.s.set_my_bets(self.DAY, {i[1]: (2.0, None), i[2]: (1.0, 1.45)})
+        self.assertEqual((r["added"], r["removed"]), (2, 0))
+        mine = {b["fixture_id"]: b for b in self.s.my_bets()}
+        self.assertEqual(mine[1]["my_price"], 1.30)   # blank price -> logged price
+        self.assertEqual(mine[2]["my_price"], 1.45)   # price actually obtained
+        r = self.s.set_my_bets(self.DAY, {i[1]: (3.0, None)})
+        self.assertEqual((r["updated"], r["removed"]), (1, 1))
+        self.assertEqual([(b["fixture_id"], b["stake"]) for b in self.s.my_bets()], [(1, 3.0)])
+
+    def test_settled_picks_are_locked(self):
+        i = self.ids
+        self.s.set_my_bets(self.DAY, {i[1]: (1.0, None)})
+        self.s.refresh_results([{"id": 1, "status": "FT", "home_goals": 2, "away_goals": 0},
+                                {"id": 3, "status": "FT", "home_goals": 0, "away_goals": 0}])
+        # Try to drop the winner and add the (now known) loser: both refused.
+        r = self.s.set_my_bets(self.DAY, {i[3]: (1.0, None)})
+        self.assertEqual(r["locked"], 2)
+        self.assertEqual([b["fixture_id"] for b in self.s.my_bets()], [1])
+
+    def test_reselecting_a_settled_pick_is_reported_as_locked(self):
+        i = self.ids
+        self.s.set_my_bets(self.DAY, {i[1]: (1.0, None)})
+        self.s.refresh_results([{"id": 1, "status": "FT", "home_goals": 2,
+                                 "away_goals": 0}])
+        # Even an unchanged resubmission is a refused edit, not a silent no-op.
+        r = self.s.set_my_bets(self.DAY, {i[1]: (3.0, 2.0)})
+        self.assertEqual(r["locked"], 1)
+        self.assertEqual([(b["fixture_id"], b["stake"]) for b in self.s.my_bets()], [(1, 1.0)])
+
+    def test_pnl_and_summary(self):
+        i = self.ids
+        self.s.set_my_bets(self.DAY, {i[1]: (2.0, 1.35), i[2]: (1.0, None), i[3]: (1.0, None)})
+        self.s.refresh_results([{"id": 1, "status": "FT", "home_goals": 2, "away_goals": 0},
+                                {"id": 2, "status": "FT", "home_goals": 0, "away_goals": 1}])
+        rows = {b["fixture_id"]: b for b in self.s.my_bets()}
+        self.assertAlmostEqual(rows[1]["pnl"], 2.0 * 0.35)   # won at your price
+        self.assertEqual(rows[2]["pnl"], -1.0)                # lost
+        self.assertIsNone(rows[3]["pnl"])                     # still open
+        s = summarise_bets(list(rows.values()))
+        self.assertEqual((s["n"], s["settled"], s["open"], s["wins"], s["track"]), (3, 2, 1, 1, 1))
+        self.assertAlmostEqual(s["pnl"], 0.70 - 1.0)
+        self.assertAlmostEqual(s["roi"], (0.70 - 1.0) / 3.0)
+
+    def test_other_days_are_untouched(self):
+        self.s.record_pick("2026-12-01", 9, "L", "X", "Y", "O2.5", 2.0, "Unibet", 0.6, 0.5, 0.1, False)
+        other = [r["id"] for r in self.s.picks_with_clv() if r["fixture_id"] == 9][0]
+        self.s.set_my_bets("2026-12-01", {other: (1.0, None)})
+        self.s.set_my_bets(self.DAY, {})
+        self.assertEqual([b["fixture_id"] for b in self.s.my_bets()], [9])
 
 
 if __name__ == "__main__":

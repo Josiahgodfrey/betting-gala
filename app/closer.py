@@ -3,24 +3,18 @@
 A `close` snapshot is only written here, from a forced fresh odds fetch taken shortly
 before (or just after) kickoff. `/top` writes `latest` only. One attempt per fixture/day
 is recorded even on failure, so retries cannot silently burn the free API quota.
+
+Live prices come from Kambi (Unibet), but the close is taken from API-Football's
+multi-book odds and stored as a sharp reference: Pinnacle's price and no-vig
+probability when Pinnacle quotes the market, otherwise a median-price consensus.
+CLV is therefore measured against a sharp close, not the book the pick was priced at.
 """
 from datetime import datetime, timedelta, timezone
 
-from .pricing import CONSERVATIVE, conservative_fair, market_fair_probs
+from .pricing import reference_fair
 from .providers import ProviderError
 
 FINAL_STATUS = {"FT", "AET", "PEN", "CANC", "POSTP"}
-
-
-def _price_maps(quotes):
-    best, books = {}, {}
-    for q in quotes or []:
-        key, price = q.get("key"), q.get("price")
-        if not key or price is None:
-            continue
-        if price > best.get(key, 0):
-            best[key], books[key] = price, q.get("book")
-    return best, books
 
 
 def collect_closes(store, provider, *, now=None, before=20, after=10,
@@ -93,19 +87,15 @@ def collect_closes(store, provider, *, now=None, before=20, after=10,
             summary["skipped"] += len(rows)
             continue
         summary["calls"] += 1
-        best, books = _price_maps(quotes)
-        fair_by = {m: market_fair_probs(best, m) for m in ("multiplicative", CONSERVATIVE)}
         stored = 0
         for r in rows:
             key = r["market_key"]
-            price = best.get(key)
-            if price is None:
-                continue  # no quoted close: keep the candidate, do not fake a snapshot
-            fair = conservative_fair(fair_by, key)
-            base = fair_by.get("multiplicative", {}).get(key, {}).get("p")
-            margin = fair_by.get("multiplicative", {}).get(key, {}).get("overround")
-            store.record_snapshot(day, fid, key, "close", price, books.get(key),
-                                  r["model_p"], fair, base, margin, quotes)
+            ref = reference_fair(quotes, key)
+            if ref is None:
+                continue  # no complete quoted close: keep the candidate, do not fake one
+            store.record_snapshot(day, fid, key, "close", ref["price"], ref["book"],
+                                  r["model_p"], ref["fair_p"], ref["base_p"],
+                                  ref["overround"], quotes)
             stored += 1
         status = "stored" if stored else "no_price"
         store.record_close_attempt(fid, day, status, f"{len(quotes)} quotes")
