@@ -3,12 +3,13 @@
 This document records what changed in the system after the UI redesign (`ui-redesign` branch):
 the odds source, the scraper, the betting logic and the new **My bets** tracker. It explains
 *why* each change was made and what it fixes. For day-to-day usage see [README.md](README.md);
-for scraper internals see [SCRAPER.md](SCRAPER.md) §12–§14.
+for scraper internals see [SCRAPER.md](SCRAPER.md) §12–§14. For the complete operating
+manual see [USER_GUIDE.md](USER_GUIDE.md).
 
-Status: **92 unit tests OK, 13/13 Playwright live-smoke tests passed** (2026-11-30).
-The 92 unit tests include six regressions added for the audit fixes in §9: offline Kambi
+Status: **93 unit tests OK, 13/13 Playwright live-smoke tests passed** (2026-11-30).
+The 93 unit tests include seven regressions added for the audit fixes in §9: offline Kambi
 fallback, started-event exclusion, shared-cache override, failed-row gate slots, settled-edit
-reporting, and no-price outage behaviour.
+reporting, no-price outage behaviour, and the UI edge percentage-point conversion.
 
 ---
 
@@ -243,7 +244,7 @@ for Kambi prices.
 ## 9. Audit follow-up (2026-11-30)
 
 A line-by-line audit of this document against the running system found four real gaps
-behind the passing tests. All are fixed and covered by six new unit tests (92 total).
+behind the passing tests. All are fixed and covered by seven new unit tests (93 total).
 
 | Gap | Fix |
 | --- | --- |
@@ -251,6 +252,7 @@ behind the passing tests. All are fixed and covered by six new unit tests (92 to
 | A `STARTED` Kambi event could supply in-play prices to `/top` and be logged as pre-match | `app/odds.py` treats `STARTED` as unavailable (falls back to disk cache); the scraper already skipped it. |
 | App and scraper used different default Kambi cache directories | Both now default to the app's `cache/` (`/app/cache` in Docker) and honour `KAMBI_CACHE_DIR`, so `--force` refreshes what `/top` reads. |
 | The My bets CLV column showed the system price's CLV next to "Your price" | `app/main.py` passes `my_clv` through as `display_clv`; `app/templates/bets.html` renders it (unplaced rows keep the system CLV). |
+| The **Min edge (pp)** form box posted percentage points while `/top` interpreted the value as a fraction, so clicking **Rank matches** silently applied a 50pp gate | The form now posts `min_edge_pp`; `edge_pp_to_fraction()` converts and clamps it. Direct URL callers may still pass `min_edge` as a fraction. Documented in `USER_GUIDE.md` and covered by a unit test plus the live smoke suite. |
 
 Smaller corrections from the same audit: the BET gate only marks a fixture as seen *after*
 it passes price/edge/age, so a failed row cannot suppress a later market; settled-pick edit

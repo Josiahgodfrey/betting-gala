@@ -57,7 +57,7 @@ test('min fair odds control re-ranks and includes near-certainties', async ({ pa
 });
 
 test('bet gate tracks rows that fail the edge threshold', async ({ page }) => {
-  await page.goto(`${BASE}/top?date=${DATE}&max_n=3&min_edge=50&min_price=1.01`);
+  await page.goto(`${BASE}/top?date=${DATE}&max_n=3&min_edge_pp=50&min_price=1.01`);
   const decisions = await pickRows(page).locator('td:nth-child(15)').allTextContents();
   expect(decisions.length).toBeGreaterThan(0);
   expect(decisions.every(d => d.trim() === 'TRACK')).toBe(true);

@@ -4,6 +4,14 @@ FastAPI backend + Jinja2 UI for a time-decayed Dixon-Coles football model.
 Probabilities for 1X2, double chance, over/under, BTTS, corners and cards, a value
 finder, top-N slips, and walk-forward backtests.
 
+## Documentation
+
+- **[USER_GUIDE.md](USER_GUIDE.md)** — start here to master the system: every page,
+  control, gate, CLV rule, scraper command and troubleshooting step.
+- **[SCRAPER.md](SCRAPER.md)** — scraper reference and integration boundary.
+- **[IMPROVEMENTS.md](IMPROVEMENTS.md)** — design decisions, audit fixes and validation.
+- **[FRONTEND_HANDOFF.md](FRONTEND_HANDOFF.md)** — UI structure and conventions.
+
 ## Run with Docker
 
 The CSV files and seasonal main-league ZIPs from `FOOTBALL-DATA/` are copied into the

@@ -3,11 +3,17 @@ Run: python -m unittest tests/test_betting.py
 """
 import unittest
 
-from app.betting import (kelly_fraction, should_bet, stake_scenarios,
-                         suggested_stake_pct)
+from app.betting import (edge_pp_to_fraction, kelly_fraction, should_bet,
+                         stake_scenarios, suggested_stake_pct)
 
 
 class GateTests(unittest.TestCase):
+    def test_ui_edge_percentage_points_become_a_fraction(self):
+        self.assertAlmostEqual(edge_pp_to_fraction(2), 0.02)
+        self.assertAlmostEqual(edge_pp_to_fraction(50), 0.5)
+        self.assertAlmostEqual(edge_pp_to_fraction(-100), -0.5)
+        self.assertAlmostEqual(edge_pp_to_fraction("bad"), 0.02)
+
     def test_clean_pick_passes(self):
         ok, reasons = should_bet(edge=0.03, price=1.50, quote_age=120,
                                  min_edge=0.02, min_price=1.20)

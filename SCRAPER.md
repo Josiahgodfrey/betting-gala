@@ -1,7 +1,8 @@
 # Scraper reference
 
 This document describes the two scrapers, what data they produce, and exactly where they
-sit relative to the prediction app:
+sit relative to the prediction app. For the complete daily operating manual, see
+[USER_GUIDE.md](USER_GUIDE.md).
 
 - **`scraper.kambi_odds`** — live bookmaker odds for every modelled league (sections 12–13).
   Its client, `app/kambi.py`, is also the app's **single source of truth for prices**.

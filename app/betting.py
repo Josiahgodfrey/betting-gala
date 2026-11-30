@@ -7,9 +7,23 @@ show *scenarios* only, never a recommended stake.  No API calls happen here.
 DEFAULT_MIN_EDGE = 0.02       # 2 percentage points of conservative edge
 DEFAULT_MIN_PRICE = 1.20      # avoid short-priced near-certainties
 DEFAULT_MAX_QUOTE_AGE = 3600  # seconds; quote freshness gate (Kambi TTL is 10 minutes)
+MAX_EDGE_PP = 50.0            # UI/clamp limit for the percentage-point control
 
 FLAT_STAKES = (0.0025, 0.005, 0.01)
 KELLY_SCENARIOS = (("Quarter Kelly", 0.25, 0.01), ("Half Kelly", 0.5, 0.02))
+
+
+def edge_pp_to_fraction(value):
+    """Convert the UI's percentage-point edge control to a fraction safely.
+
+    The URL parameter `min_edge` remains a fraction for API callers; the form posts
+    `min_edge_pp` (e.g. 2 means 2pp) so the visible unit and the gate agree.
+    """
+    try:
+        pp = float(value)
+    except (TypeError, ValueError):
+        pp = DEFAULT_MIN_EDGE * 100
+    return min(max(pp, -MAX_EDGE_PP), MAX_EDGE_PP) / 100.0
 
 
 def should_bet(*, edge, price, quote_age, min_edge=DEFAULT_MIN_EDGE,

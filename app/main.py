@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from .betting import (DEFAULT_MIN_EDGE, DEFAULT_MIN_PRICE, MAX_BETS_PER_DAY, SHARP_CHECKS_PER_RUN,
-                      sharp_check, should_bet,
+                      edge_pp_to_fraction, sharp_check, should_bet,
                       stake_scenarios, suggested_stake_pct)
 from .closer import collect_closes
 from .evaluation import stratify_picks
@@ -184,6 +184,7 @@ def fixtures_predict(request: Request,
 @app.get("/top", response_class=HTMLResponse)
 def top_picks(request: Request, date: str = "", max_n: int = 40,
               min_fair: float = 1.15, min_edge: float = DEFAULT_MIN_EDGE,
+              min_edge_pp: float | None = None,
               min_price: float = DEFAULT_MIN_PRICE, bankroll: float = 1000,
               rank_by: str = "edge"):
     """Shortlist by model probability, rank by edge, then apply the BET/TRACK gate."""
@@ -191,7 +192,9 @@ def top_picks(request: Request, date: str = "", max_n: int = 40,
     max_n = min(max(max_n, 1), 60)
     # Skip near-certainties (e.g. Over 0.5 at ~1.02) that would dominate every match.
     min_fair = min(max(min_fair, 1.01), 3.0)
-    min_edge = min(max(min_edge, -0.5), 0.5)
+    # The form posts percentage points; direct URL callers may still pass a fraction.
+    min_edge = edge_pp_to_fraction(min_edge_pp) if min_edge_pp is not None \
+        else min(max(min_edge, -0.5), 0.5)
     min_price = min(max(min_price, 1.01), 5.0)
     bankroll = min(max(bankroll, 100), 1_000_000)
     rank_by = "probability" if rank_by.lower() in ("probability", "prob", "p") else "edge"
