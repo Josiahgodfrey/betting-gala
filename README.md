@@ -12,6 +12,35 @@ finder, top-N slips, and walk-forward backtests.
 - **[IMPROVEMENTS.md](IMPROVEMENTS.md)** — design decisions, audit fixes and validation.
 - **[FRONTEND_HANDOFF.md](FRONTEND_HANDOFF.md)** — UI structure and conventions.
 
+## Login (single owner)
+
+The app is private. Every page, form and API route requires signing in, and only one account
+exists: the owner's, defined in `.env`. There is no sign-up, registration or password-reset
+page, so nobody can create an account through the web.
+
+Create the login once (any machine with Python 3; nothing is sent anywhere):
+
+```sh
+python -m app.auth
+```
+
+It asks for a username and a password (12+ characters) and prints three lines. Add them to
+`.env` and restart (`docker compose up -d`):
+
+```sh
+APP_USERNAME=...
+APP_PASSWORD_HASH=scrypt:...     # only the scrypt hash is stored, never the password
+APP_SECRET_KEY=...               # signs session cookies; keep it stable
+```
+
+- Until these are set, the app refuses every login (fails closed).
+- Sessions last 24 hours (`SESSION_HOURS` to change). **Sign out** is in the top bar.
+- Changing the password (rerun `python -m app.auth`) logs out every existing session.
+- 5 failed logins from one address lock it out for 15 minutes.
+- Cookies are HttpOnly and SameSite=Lax; cross-site form posts are refused. If you put the app
+  behind HTTPS, also set `COOKIE_SECURE=1`.
+- `/healthz` (returns `ok`) and the font files are the only public paths; API docs are disabled.
+
 ## Run with Docker
 
 The CSV files and seasonal main-league ZIPs from `FOOTBALL-DATA/` are copied into the
@@ -151,48 +180,50 @@ Add your keys to `.env` (they are passed into the container at runtime, never ba
 into the image or shown in the browser):
 
 ```
-API_FOOTBALL_KEY=...
-FOOTBALL_DATA_ORG_KEY=...
-SPORT_MONKS_API_TOKEN=...
+API_FOOTBALL_KEY=...          # optional: final-score fill-in + sharp reference
+FOOTBALL_DATA_ORG_KEY=...     # not read by the runtime
+SPORT_MONKS_API_TOKEN=...     # not read by the runtime
 ```
 
+Kambi needs no key. If `API_FOOTBALL_KEY` is absent, `/top` still ranks and prices
+matches from Kambi; sharp checks simply fail closed, so fresh picks stay **TRACK**.
+Never paste a key into chat or a template.
+
 Open `/fixtures`, pick a date and press **Fetch fixtures**. The app pulls that day's
-matches from API-Football and maps each one onto the CSV model. Mapping requires both
-the **CSV league** (exact name or a documented alias such as `Liga I` → `Superliga` or
-`Premier League` → `E0`) and **both team names** to match; country alone is not enough.
-Youth and lower-division fixtures are therefore labelled **not in CSV model** and are
-not selectable. The page
-shows the mapped/other count, preselects mapped rows, and offers **Model-mapped only**
-and **Select all visible** filters so hidden rows cannot stay selected.
+matches from Kambi's public offering feed and maps each one onto the CSV model using
+the exact league path and both team names; country alone is not enough. Youth and
+lower-division fixtures are therefore labelled **not in CSV model** and are not
+selectable. The page shows the mapped/other count, preselects mapped rows, and offers
+**Model-mapped only** and **Select all visible** filters so hidden rows cannot stay
+selected.
 
 **Predict selected** fetches the bookmaker price for each selected match and feeds it
 into the model and the slip generator. Only mapped fixtures are preselected; a run is
 capped at 60 matches.
 
-**Execution prices: Kambi / Unibet.** Every live price shown and logged by `/top` and
-Predict selected comes from Kambi's public offering feed (`app/kambi.py`, the maintained
-replacement for the retired `soccerapi` package). It needs no key and has no daily quota;
-requests are paced (0.4 s) and cached for 10 minutes. One request per match returns 1X2,
-double chance, BTTS, every goal line (0.5–8.5) and every corner line. `app/odds.py` maps
-each API-Football fixture to its Kambi event (league path + both team names + kickoff
-within 90 minutes) and remembers the mapping. Started/in-play Kambi events are skipped,
-so a logged price is always pre-match. API-Football supplies the fixture list and final
-scores (one cached call per day); its multi-book odds are used only for the sharp check
-and the near-close pull described below — the near-close collector deliberately does
-**not** use Kambi, because CLV needs a sharp benchmark rather than the execution book.
-Odds already cached from API-Football stay readable offline (disk only, no quota): past
-days and logged picks keep their prices, and a Kambi outage degrades to stale-but-labelled
-cache quotes. Prices are a single book's (Unibet), and Kambi does not currently list
-Belgium's top flight (`B1`). Two narrow, quota-capped uses of API-Football's multi-book
-odds keep the evidence honest: the **sharp check** before any BET and the **near-close
-pull** for CLV (both below). At most **30 matches a day can be BET**, so the worst case is
-1 fixture list + 30 sharp checks + 30 closes = 61 calls a day, inside the 90-call guard.
+**Fixtures and execution prices: Kambi / Unibet.** Every live price shown and logged by
+`/top` and Predict selected comes from Kambi's public offering feed (`app/kambi.py`, the
+maintained replacement for the retired `soccerapi` package). It needs no key and has no
+daily quota; requests are paced (0.4 s) and cached for 10 minutes. One request per match
+returns 1X2, double chance, BTTS, every goal line (0.5–8.5) and every corner line.
+`app/providers.py` reads the day's event lists directly from Kambi and attaches the CSV
+`Div` from the league path, so `app/odds.py` can use the Kambi event id as-is. Started/in-play
+Kambi events are skipped, so a logged price is always pre-match. Prices are a single
+book's (Unibet), and Kambi does not currently list Belgium's top flight (`B1`).
 
-The provider's real quota can be lower than the app's internal guard because the key may
-be shared with other tools. If API-Football reports that the day is exhausted, the app
-records a date-scoped marker and serves cached fixtures rather than showing nothing.
-Stale quotes are still aged honestly, so they cannot pass the BET gate, and forced
-near-close pulls are skipped instead of reusing a stale price as a closing line.
+**API-Football is optional fill-in, not the primary feed.** With `API_FOOTBALL_KEY` set,
+one cached call per day adds final scores/status to Kambi fixtures and supplies two
+quota-capped sharp checks: the **sharp check** before any BET and the **near-close pull**
+for CLV (both below). The near-close collector deliberately does **not** use Kambi,
+because CLV needs a sharp benchmark rather than the execution book. Without the key,
+cached payloads are still read from disk and sharp checks fail closed as TRACK; no key
+error is shown on `/top`. Odds cached from earlier API-Football calls stay readable
+offline, and a Kambi outage degrades to stale-but-labelled cache quotes. At most **30
+matches a day can be BET**, so with a key the worst case is 30 sharp checks + 30 closes
+= 60 calls a day, inside the 90-call guard. If the provider reports that the day is
+exhausted, the app records a date-scoped marker and serves cached data; stale quotes
+cannot pass the BET gate and forced near-close pulls are skipped rather than reusing a
+stale price as a closing line.
 
 ### Top picks
 
@@ -231,9 +262,10 @@ with the reason for every row:
 - **sharp check:** a row that passes the above against Unibet (the execution price) must
   also clear the same min edge against a sharp reference from API-Football's multi-book
   odds — Pinnacle's no-vig price when Pinnacle quotes the market, otherwise a median-price
-  consensus. Missing or older-than-one-hour references fail closed (TRACK). At most 30
-  such API-Football calls per `/top` run, cached for an hour; the reason column shows the
-  result, e.g. `Pinnacle edge 3.1pp` or `Pinnacle edge 0.8pp < 2.0pp`.
+  consensus. Missing, stale, or unconfigured references fail closed (TRACK); Kambi is
+  never treated as a sharp reference because it is the execution book. If the optional key
+  is configured, at most 30 such calls per `/top` run are made, cached for an hour; the
+  reason column shows `no sharp reference` or `stale sharp reference` otherwise.
 - **daily cap:** at most **30 distinct matches** may be BET per day (counted from the pick
   log, so reloads do not double-count). Further qualifying rows are TRACK with
   `daily BET cap (30) reached`, which keeps every BET within the sharp-check and close budget.
@@ -358,9 +390,14 @@ collector, CSV reload, backtest confidence intervals/strata and locked holdout, 
 mapping counts, model-mapped-only filtering/visible selection, odds-backed prediction,
 EV calc and manual prediction):
 
+The suite signs in as the owner, so pass the login at run time (it is never stored in the repo):
+
 ```sh
-npx playwright test tests/live_smoke.spec.js --workers=1 --reporter=line
+E2E_USERNAME=<your username> E2E_PASSWORD=<your password> \n  npx playwright test tests/live_smoke.spec.js --workers=1 --reporter=line
 ```
+
+It also checks that signed-out visitors are redirected to the sign-in page, that a wrong
+password is refused, and that no sign-up page exists.
 
 Screenshots are written to `artifacts/`. Use `--workers=1` so the API quota and cache
 are not hit concurrently.

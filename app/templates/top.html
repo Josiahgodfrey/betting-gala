@@ -60,7 +60,8 @@
     <span class="grow"></span>
     <span class="chip">{{ available }} eligible &middot; odds fetched only for {{ rows|length }}</span>
   </form>
-  <p class="muted small" style="margin:10px 0 0">Prices come from the Unibet odds feed (Kambi): no daily quota, requests are paced and cached for 10 minutes, so a cold run takes under a minute.</p>
+  <p class="muted small" style="margin:10px 0 0">Fixtures and prices both come from the Kambi/Unibet feed: no daily quota, requests are paced and cached for 10 minutes. API-Football is only used for final scores and sharp reference prices when its optional key is configured.</p>
+  {% if not sharp_available %}<p class="banner info">Sharp-reference key is not configured on this server. Rows are ranked and priced normally, but every fresh pick stays <b>TRACK</b> until a sharp reference is available.</p>{% endif %}
 </section>
 
 {% if errors %}
@@ -158,9 +159,11 @@
     <b>Edge</b> = model probability &minus; conservative no-vig market probability; <b>EV</b>
     uses the raw best price, so it still contains margin — read edge first.
     A <b>BET</b> requires edge &ge; {{ (min_edge*100)|round(1) }}pp, price &ge; {{ min_price|round(2) }},
-    one selection per match, and quotes no older than one hour. Anything else is <b>TRACK</b>:
-    logged for CLV but excluded from performance. Corners and cards are excluded. All prices come from one book (Unibet, via the Kambi feed),
-    cached for 10 minutes; fixtures and results still come from API-Football.
+    one selection per match, quotes no older than one hour, and a sharp reference that clears the same
+    edge. Anything else is <b>TRACK</b>: logged for CLV but excluded from performance. Corners and cards
+    are excluded. All execution prices come from one book (Unibet, via the Kambi feed), cached for 10
+    minutes; Kambi also supplies the fixture list. API-Football is optional and only fills in final
+    scores and sharp reference prices.
   </p>
 </section>
 {% else %}

@@ -5,9 +5,10 @@ before (or just after) kickoff. `/top` writes `latest` only. One attempt per fix
 is recorded even on failure, so retries cannot silently burn the free API quota.
 
 Live prices come from Kambi (Unibet), but the close is taken from API-Football's
-multi-book odds and stored as a sharp reference: Pinnacle's price and no-vig
-probability when Pinnacle quotes the market, otherwise a median-price consensus.
-CLV is therefore measured against a sharp close, not the book the pick was priced at.
+multi-book odds when that optional key is configured, and stored as a sharp reference:
+Pinnacle's price and no-vig probability when Pinnacle quotes the market, otherwise a
+median-price consensus. Without the key no fake close is written, so CLV stays honest
+and fresh picks remain TRACK rather than getting a soft-book benchmark.
 """
 from datetime import datetime, timedelta, timezone
 

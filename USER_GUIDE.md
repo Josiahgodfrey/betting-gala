@@ -39,20 +39,20 @@ The system has six distinct jobs. Keeping them separate is the key to using it w
 | Job | Source | What it is used for | What it is **not** used for |
 | --- | --- | --- | --- |
 | Historical fitting | `FOOTBALL-DATA/*.csv` and `*.zip` | Time-decayed Dixon–Coles model, goal matrix, backtests | Live prices |
-| Fixtures and results | API-Football | Today's match list, team mapping, final scores | Execution prices |
-| Execution prices | Kambi / Unibet public feed | Every price shown in `/top` and `Predict selected`, every logged "taken" price | Sharp-reference or closing-line truth |
-| Sharp check | API-Football multi-book odds (Pinnacle first, consensus fallback) | Second BET condition before a pick is labelled BET | Betting execution |
-| Closing-line reference | Forced near-close API-Football pull | CLV benchmark | Bet settlement |
+| Fixtures and prices | Kambi / Unibet public feed | Today's match list and every price shown in `/top` and `Predict selected`, every logged "taken" price | Sharp-reference or closing-line truth |
+| Results fill-in | API-Football (optional) | Adds final scores/status to Kambi fixtures when its key is configured | Execution prices |
+| Sharp check | API-Football multi-book odds (optional, Pinnacle first, consensus fallback) | Second BET condition before a pick is labelled BET | Betting execution |
+| Closing-line reference | Forced near-close API-Football pull (optional) | CLV benchmark when configured | Bet settlement |
 | Your own record | `my_bets` in SQLite | What you actually placed, your price, your stake, P/L | Changing the system's pick log |
 
 ```text
 FOOTBALL-DATA/ ──> model (per league, last ~4 years) ──> probabilities
                                                         |
-API-Football fixtures ──> team/league mapping ───────────+
+Kambi fixtures ──> team/league mapping ──────────────────+
                                                         |
 Kambi / Unibet ──> live prices ──> devig + edge ──> BET / TRACK gate
                                                         |
-                          API-Football sharp odds ───────+
+       optional API-Football scores + sharp odds ───────+
                                                         |
                      SQLite: pick log + snapshots + my_bets
 ```
@@ -119,8 +119,8 @@ Only names are shown here. Put real values in `.env`, never in documentation or 
 
 | Variable | Default | Used by | Meaning |
 | --- | --- | --- | --- |
-| `API_FOOTBALL_KEY` | none | App | Required for live fixtures, final results, sharp checks and near-close pulls. Without it those features fail closed and cached data is served where possible. |
-| `CACHE_DIR` | `/app/cache` in Docker | App | API-Football and default Kambi cache directory. |
+| `API_FOOTBALL_KEY` | none | App | Optional fill-in for final scores/status and sharp multi-book quotes. Kambi supplies fixtures and execution prices without a key. Without this key, cached fill-in data is used where possible and fresh picks stay TRACK because the sharp check fails closed. |
+| `CACHE_DIR` | `/app/cache` in Docker | App | Kambi cache and optional API-Football fill-in cache directory. |
 | `KAMBI_CACHE_DIR` | `CACHE_DIR` | App + Kambi scraper | Kambi cache override. Point app and scraper at the same directory so `--force` refreshes what `/top` reads. |
 | `STORE_DIR` | `/app/storage` | App | Directory for `picks.sqlite3`. |
 | `DATA_DIR` | `/app/data` in Docker | App | Alternate football-data.co.uk CSV/ZIP folder. |
@@ -221,7 +221,7 @@ applies the BET/TRACK gate, logs the result, and shows stake scenarios.
 
 | Control in UI | Query parameter | Default | Clamp | Meaning |
 | --- | --- | --- | --- | --- |
-| Date | `date` | today | `YYYY-MM-DD` | Match day from API-Football. |
+| Date | `date` | today | `YYYY-MM-DD` | Match day from the Kambi fixture feed. |
 | Matches (max 60) | `max_n` | `40` | `1–60` | Shortlist size after sorting by model probability. |
 | Min fair odds | `min_fair` | `1.15` | `1.01–3.0` | Ignores markets whose model fair odds are below this when choosing each match's best option. Stops `Over 0.5` near `1.02` from dominating every match. |
 | Min edge (pp) | `min_edge_pp` | `2.0` | `-50–50` | Required conservative edge in **percentage points**. The form posts this name; the value is converted to a fraction internally. |
@@ -236,7 +236,7 @@ For scripts, the raw URL parameter `min_edge` still accepts a **fraction**:
 
 #### How the list is built
 
-1. Fetch the day's fixtures from API-Football (cached 15 minutes).
+1. Fetch the day's fixtures from Kambi (cached 10 minutes; optional API-Football fill-in for scores).
 2. Keep only fixtures that map to a CSV league **and** both CSV team names.
 3. Fit/return each league's goal model and calculate all goal-market probabilities.
 4. For each match, keep markets whose model fair odds are `≥ min_fair`, then choose the
@@ -285,9 +285,11 @@ but historical validation has not yet earned them a place in `/top`.
 | 6 | Daily BET cap | 30 distinct matches per day, counted from the pick log |
 | 7 | Sharp check | Pinnacle/consensus no-vig edge ≥ the same min edge, reference ≤ 1 hour old |
 
-At most **30 sharp API-Football odds calls** are spent per `/top` run. Missing or stale
-sharp references fail closed with `no sharp reference` or `stale sharp reference`.
-TRACK rows are still logged for CLV but excluded from hit rate and ROI.
+When the optional API-Football key is configured, at most **30 sharp odds calls** are
+spent per `/top` run. Missing, stale, or unconfigured sharp references fail closed with
+`no sharp reference` or `stale sharp reference`; Kambi is never used as the sharp
+benchmark because it is the execution book. TRACK rows are still logged for CLV but
+excluded from hit rate and ROI.
 
 #### Staking scenarios
 
@@ -310,7 +312,7 @@ See [section 6](#6-staking-scenarios-and-risk-rules).
 
 | Control | Meaning |
 | --- | --- |
-| Date + **Fetch fixtures** | Loads that day's API-Football fixture list. Fresh lists are cached for 15 minutes. |
+| Date + **Fetch fixtures** | Loads that day's Kambi fixture list. Fresh lists are cached for 10 minutes. |
 | Filter league | Client-side dropdown; hides non-matching rows and unchecks hidden boxes. |
 | **Model-mapped only** | Hides unmapped rows and unchecks them. |
 | **Select all visible** | Ticks every selectable row currently shown. |
@@ -318,8 +320,8 @@ See [section 6](#6-staking-scenarios-and-risk-rules).
 | **Market weight** | `0–1`, default `0.5`, same meaning as on the home page. |
 | **Predict selected** | Predicts up to the first 60 selected fixtures. |
 
-Fixture lists are **not** an odds quota problem: one cached call per day. Prices for
-selected rows come from Kambi, not API-Football odds.
+Fixture lists are **not** an odds quota problem: Kambi needs no key or daily quota.
+Prices for selected rows come from Kambi, not API-Football odds.
 
 #### Mapping legend
 
@@ -381,8 +383,8 @@ stratified diagnostics. This page makes no API calls just by loading.
 
 | Button | What it happens |
 | --- | --- |
-| **Refresh results** | Asks the provider for fixture lists for up to the last seven days that still have unsettled picks. Fresh 15-minute caches are reused; stale lists may spend a quota call. Finished matches settle the pick rows. |
-| **Collect near-close prices** | Forces fresh API-Football odds for BET rows within 20 minutes before or 10 minutes after kickoff. At most 10 calls per run (URL `?max_calls=`, hard cap 30), 30 attempts per day, and never more than the provider's remaining budget. One attempt per fixture/day is recorded even on failure. |
+| **Refresh results** | Re-reads Kambi fixture lists for up to the last seven days that still have unsettled picks. If `API_FOOTBALL_KEY` is configured, one cached fill-in call per day can add final scores; otherwise only scores already in Kambi/cached payloads settle rows. |
+| **Collect near-close prices** | Forces fresh API-Football odds for BET rows within 20 minutes before or 10 minutes after kickoff, but only when the optional key is configured. Without it, no fake close is written and picks stay TRACK. At most 10 calls per run (URL `?max_calls=`, hard cap 30), 30 attempts per day, and never more than the provider's remaining budget. One attempt per fixture/day is recorded even on failure. |
 | **Include TRACK rows in CLV diagnostics** + **Apply** | Adds TRACK rows to the stratified CLV tables. The top **Performance** table always shows both BET only and BET + TRACK; BET only is the default. |
 
 #### Performance table
@@ -499,15 +501,15 @@ proofs.
 
 | Question | Source | Notes |
 | --- | --- | --- |
-| Which matches play today? | API-Football | One cached fixture list per day (`fixtures_<date>.json`, 15-minute TTL). |
-| Who won? | API-Football | Full-time score settles picks. |
+| Which matches play today? | Kambi / Unibet | League listViews cached for 10 minutes; no key or daily quota. |
+| Who won? | Kambi state, optionally enriched by API-Football | Final scores settle picks; the optional key adds scores Kambi does not expose. |
 | What price can I actually see/take? | Kambi / Unibet | No key, no daily quota. 10-minute cache, 0.4s pacing. |
-| Is the edge real against a sharp book? | API-Football odds | Pinnacle no-vig when quoted; median-price consensus otherwise. Cached 1 hour. |
-| Did the price move favourably? | Forced near-close API-Football pull | Sharp `close` snapshot, not the Unibet execution price. |
+| Is the edge real against a sharp book? | API-Football odds (optional) | Pinnacle no-vig when quoted; median-price consensus otherwise. Cached 1 hour. |
+| Did the price move favourably? | Forced near-close API-Football pull (optional) | Sharp `close` snapshot, not the Unibet execution price. |
 
-No API-Football odds request is made for execution prices. Odds cached before the Kambi
-switch are still read from disk only so old picks keep their prices and a Kambi outage
-degrades gracefully.
+No API-Football odds request is made for execution prices, and no key error is shown on
+`/top`. Odds cached before the Kambi switch are still read from disk only so old picks
+keep their prices and a Kambi outage degrades gracefully.
 
 ### 5.2 Kambi details
 
@@ -703,12 +705,13 @@ Use one worker so the API quota and cache are not hit concurrently. Screenshots 
 | Symptom | Likely cause | What to do |
 | --- | --- | --- |
 | `/top` takes 17–24s on first visit | Cold fit across 38 leagues | Warm up with the curl command in section 8; later visits are fast. |
-| No fixtures for the date | Wrong date, API key missing, or daily limit | Check `API_FOOTBALL_KEY`; inspect `docker compose logs -f`; try another date. |
+| No fixtures for the date | Wrong date or Kambi feed temporarily empty | Check the date; inspect `docker compose logs -f`; try another date. API-Football is optional fill-in, not required for the list. |
 | Many fixtures greyed out | League/team mapping failed | Expected for youth/lower divisions. Only mapped rows are selectable; check the mapping legend. |
 | `no price` / TRACK everywhere in a small league | Kambi opens main markets close to kickoff, or `B1` is not offered | Try nearer kickoff; inspect with `python -m scraper.kambi_odds --leagues <Div>`. |
 | `stale quotes` reason | Cached price older than 1 hour | Re-run after a fresh Kambi fetch; do not override the gate. |
-| `no sharp reference` / `stale sharp reference` | API-Football odds unavailable, daily limit active, or cached odds old | Row stays TRACK. Wait for quota reset; cached sharp quotes cannot pass the gate. |
-| `API-Football daily limit reached` message | Real provider quota exhausted (possibly shared key) | The app marks today as limited and serves cached fixtures. Forced closes are skipped, not faked. |
+| `no sharp reference` / `stale sharp reference` | Optional API-Football key not configured, odds unavailable, daily limit active, or cached odds old | Row stays TRACK. Add the key in production to enable sharp checks; cached sharp quotes cannot pass the gate if old. |
+| `Sharp-reference key is not configured` banner | `API_FOOTBALL_KEY` absent from the production container | Expected with a Kambi-only deployment. Ranking and prices still work; all fresh picks stay TRACK until a sharp key is injected. |
+| `API-Football daily limit reached` message | Optional provider quota exhausted (possibly shared key) | The app marks today as limited and serves cached fill-in data. Forced closes are skipped, not faked. |
 | Kambi outage but old prices still shown | Disk-only legacy cache fallback | Age is still shown and the 1-hour gate still applies. No API-Football odds quota is spent. |
 | Started match has prices | In-play event state | `STARTED` is treated as unavailable; fallback cache is used if present. |
 | `daily BET cap (30) reached` | 30 distinct BET fixtures already logged that day | Further qualifiers remain TRACK. This is intentional and survives page reloads. |

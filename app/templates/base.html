@@ -67,6 +67,8 @@
   .nav a{color:var(--ink-2);padding:7px 12px;border-radius:8px;font-weight:550;font-size:13.5px}
   .nav a:hover{background:var(--surface-2);text-decoration:none;color:var(--ink)}
   .nav a[aria-current="page"]{background:var(--accent-soft);color:var(--accent-ink)}
+  .signout{margin:0}
+  .signout button{height:32px;padding:0 12px;font-size:13px;font-weight:550;color:var(--muted)}
 
   /* ---- Page layout ------------------------------------------------------- */
   main{flex:1;padding:24px 0 40px}
@@ -231,11 +233,14 @@
       </svg>
       <span><span class="brand-name">1X2 Predictor</span><span class="brand-sub">Football model &middot; honest about uncertainty</span></span>
     </a>
+    {% if active != 'login' %}
     <nav class="nav" aria-label="Primary">
       {% for key, href, label in nav_items %}
       <a href="{{ href }}"{% if active == key %} aria-current="page"{% endif %}>{{ label|safe }}</a>
       {% endfor %}
     </nav>
+    <form method="post" action="/logout" class="signout"><button type="submit">Sign out</button></form>
+    {% endif %}
   </div>
 </header>
 

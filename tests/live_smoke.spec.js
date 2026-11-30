@@ -9,6 +9,60 @@ const pickRows = page => page.locator('table').first().locator('tr:has(td)');
 
 test.describe.configure({ mode: 'serial' });
 
+// Owner login for the protected app. Supply it at run time; it is never stored in the repo:
+//   E2E_USERNAME=... E2E_PASSWORD=... npx playwright test tests/live_smoke.spec.js
+const USER = process.env.E2E_USERNAME;
+const PASS = process.env.E2E_PASSWORD;
+
+async function signIn(page, password = PASS) {
+  expect(USER && PASS, 'set E2E_USERNAME and E2E_PASSWORD to the owner login').toBeTruthy();
+  await page.goto(BASE + '/login');
+  await page.locator('#username').fill(USER);
+  await page.locator('#password').fill(password);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+}
+
+test.beforeEach(async ({ page }, testInfo) => {
+  if (!testInfo.title.startsWith('auth:')) {
+    await signIn(page);
+    await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  }
+});
+
+test('auth: every page redirects to sign-in without a session', async ({ page }) => {
+  for (const path of ['/', '/top', '/bets?date=2026-11-29', '/picks', '/docs', '/openapi.json', '/signup']) {
+    await page.goto(BASE + path);
+    await expect(page).toHaveURL(/\/login(\?|$)/);
+  }
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+  await expect(page.locator('a[href="/top"]')).toHaveCount(0);           // no app nav leaks
+  await expect(page.getByText(/sign up|register|create (an )?account/i)).toHaveCount(0);
+  const post = await page.request.post(`${BASE}/data/reload`, { maxRedirects: 0 });
+  expect(post.status()).toBe(303);
+  expect(post.headers()['location']).toBe('/login');
+  await page.screenshot({ path: 'artifacts/login.png', fullPage: true });
+});
+
+test('auth: wrong password is refused', async ({ page }) => {
+  await signIn(page, PASS + '-wrong');
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(page.locator('p.err')).toHaveText('Wrong username or password.');
+  await page.goto(BASE + '/picks');
+  await expect(page).toHaveURL(/\/login\?next=/);
+});
+
+test('auth: owner signs in, returns to the page asked for, and signs out', async ({ page }) => {
+  await page.goto(`${BASE}/bets?date=2026-11-29`);
+  await page.locator('#username').fill(USER);
+  await page.locator('#password').fill(PASS);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page).toHaveURL(`${BASE}/bets?date=2026-11-29`);
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page).toHaveURL(/\/login$/);
+  await page.goto(BASE + '/top');
+  await expect(page).toHaveURL(/\/login\?next=/);
+});
+
 test('home page renders catalog and navigation', async ({ page }) => {
   await page.goto(BASE + '/');
   await expect(page).toHaveTitle(/1X2 Predictor/);
