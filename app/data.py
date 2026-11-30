@@ -51,7 +51,9 @@ COLS = ["Div", "Country", "League", "Season", "Date", "HomeTeam", "AwayTeam",
 
 
 def _norm(s):
-    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode().lower()
+    if not s:
+        return ""  # feeds sometimes send null names; never crash a page over one row
+    s = unicodedata.normalize("NFKD", str(s)).encode("ascii", "ignore").decode().lower()
     return re.sub(r"[^a-z0-9]", "", s)
 
 

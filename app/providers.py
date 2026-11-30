@@ -411,13 +411,16 @@ class KambiProvider:
                 start = parse_time(ev.get("start"))
                 if start is None or start.strftime("%Y-%m-%d") != day:
                     continue
+                # league_events() yields parse_events() rows: {id, home, away, start, state}
+                if not ev.get("home") or not ev.get("away"):
+                    continue
                 out.append({
                     "id": ev.get("id"), "date": ev.get("start"),
                     "time": start.strftime("%H:%M"),
                     "status": KAMBI_STATE.get(str(ev.get("state", "")).upper(), "NS"),
-                    "home_goals": ev.get("homeScore"), "away_goals": ev.get("awayScore"),
+                    "home_goals": None, "away_goals": None,  # scores come from API-Football
                     "league": league, "country": country, "league_id": div, "div": div,
-                    "home": ev.get("homeName"), "away": ev.get("awayName"),
+                    "home": ev["home"], "away": ev["away"],
                     "source": "kambi",
                 })
         api_fixtures = self._api_fixtures(day)
@@ -473,6 +476,8 @@ def _div_parts(div):
 def _match_team(name, teams, prefix=None):
     """Fuzzy-match an API team to CSV names, with a small prefix-scoped alias table."""
     norm = _norm(name)
+    if not norm:
+        return None, 0.0
     alias = TEAM_ALIASES.get(prefix, {}).get(norm)
     if alias and alias in teams:
         return alias, 1.0
