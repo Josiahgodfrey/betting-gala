@@ -6,10 +6,9 @@ the odds source, the scraper, the betting logic and the new **My bets** tracker.
 for scraper internals see [SCRAPER.md](SCRAPER.md) §12–§14. For the complete operating
 manual see [USER_GUIDE.md](USER_GUIDE.md).
 
-Status: **93 unit tests OK, 13/13 Playwright live-smoke tests passed** (2026-11-30).
-The 93 unit tests include seven regressions added for the audit fixes in §9: offline Kambi
-fallback, started-event exclusion, shared-cache override, failed-row gate slots, settled-edit
-reporting, no-price outage behaviour, and the UI edge percentage-point conversion.
+Status: **105 unit tests OK, 16/16 Playwright live-smoke tests passed** (2026-11-30).
+The unit tests include seven regressions added for the audit fixes in §9 and two new tests
+for the Kambi-first provider in §10: missing-key degradation and optional API fill-in.
 
 ---
 
@@ -260,3 +259,25 @@ attempts are always reported as `locked`; the scraper's unmapped-name count incl
 without current quotes and cleans up its atomic-write temp file on failure; the fixtures
 heading and README no longer call Kambi prices "API-Football" or claim a 50-match shortlist;
 and the one-hour gate is described as a freshness gate (Kambi's own cache TTL is 10 minutes).
+
+---
+
+## 10. Kambi-first provider (production `API_FOOTBALL_KEY is not set` fix)
+
+Production reported `1 issue(s): API_FOOTBALL_KEY is not set` on `/top` after the data
+provider change. The cause was structural: `app/main.py` still constructed `ApiFootball()`
+for the fixture list, and that provider raises whenever its key is absent and the 15-minute
+cache is stale.
+
+| Change | Why |
+| --- | --- |
+| New `KambiProvider` in `app/providers.py` | Kambi listViews now supply the fixture list and exact CSV `Div`; API-Football is an optional fill-in for final scores/status and sharp multi-book quotes. |
+| Missing API key is no longer a page error | Without the key, cached API payloads are still read from disk and `/top` renders ranked rows. A banner explains that fresh picks stay TRACK because no sharp reference is available. |
+| `resolve_fixture()` trusts `fx["div"]` when present | Kambi league paths map directly to CSV divisions, so lower/youth divisions cannot leak in and no country-name guessing is needed. |
+| `MarketData.event_for()` skips name/kickoff search for Kambi fixtures | Kambi event ids are already the fixture ids, avoiding a redundant listView request per match. |
+| Forced near-close pulls still fail closed | `quotes(force=True)` raises when no sharp key exists, so no stale quote is ever written as a fake `close` snapshot. |
+
+Kambi is a single soft book (Unibet), so it is deliberately **not** used as the sharp
+benchmark. Injecting `API_FOOTBALL_KEY` in production re-enables sharp checks and near-close
+CLV; without it the system remains usable but conservative. `README.md`, `USER_GUIDE.md`,
+`app/templates/top.html` and `app/templates/fixtures.html` were updated to match.

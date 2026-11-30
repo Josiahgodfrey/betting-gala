@@ -5,12 +5,14 @@ import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from .auth import COOKIE, Auth, safe_next
 from .betting import (DEFAULT_MIN_EDGE, DEFAULT_MIN_PRICE, MAX_BETS_PER_DAY, SHARP_CHECKS_PER_RUN,
                       edge_pp_to_fraction, sharp_check, should_bet,
                       stake_scenarios, suggested_stake_pct)
@@ -19,19 +21,43 @@ from .evaluation import stratify_picks
 from .model import GOAL_MARKETS, Engine, top_slips
 from .odds import MarketData
 from .pricing import CONSERVATIVE, conservative_fair, market_fair_probs, reference_fair
-from .providers import ApiFootball, ProviderError, resolve_fixture
+from .providers import KambiProvider, ProviderError, resolve_fixture
 from .store import Store, summarise_bets
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("DATA_DIR") or (ROOT / "data"))
-app = FastAPI(title="1X2 Predictor")
+# API docs are off: they would list every route to anyone who can reach the port.
+app = FastAPI(title="1X2 Predictor", docs_url=None, redoc_url=None, openapi_url=None)
+auth = Auth()   # single owner account from .env; no sign-up exists
+PUBLIC_PATHS = {"/login", "/healthz"}
+COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "").lower() in ("1", "true", "yes")
+
+
+@app.middleware("http")
+async def require_login(request: Request, call_next):
+    """Every page except the login form, health check and fonts needs a valid session."""
+    path = request.url.path
+    if path in PUBLIC_PATHS or path.startswith("/static/"):
+        return await call_next(request)
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = request.headers.get("origin")
+        if origin and origin.split("://", 1)[-1] != request.headers.get("host"):
+            return PlainTextResponse("Cross-site request refused.", status_code=403)
+    if auth.valid(request.cookies.get(COOKIE)):
+        return await call_next(request)
+    if request.method == "GET":
+        target = path + (f"?{request.url.query}" if request.url.query else "")
+        return RedirectResponse(f"/login?next={quote(target, safe='')}", status_code=303)
+    return RedirectResponse("/login", status_code=303)
+
+
 # Self-hosted fonts (no CDNs); see app/static/fonts/LICENSE-*.txt
 mimetypes.add_type("font/woff2", ".woff2")   # slim images lack this mapping
 app.mount("/static", StaticFiles(directory=str(Path(__file__).parent / "static")), name="static")
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 engine = Engine(DATA_DIR)
-provider = ApiFootball()   # fixtures and results only
-market = MarketData(provider)  # every price comes from Kambi (app/kambi.py)
+provider = KambiProvider()  # Kambi fixtures; API-Football only for optional fill-in
+market = MarketData(provider)  # every execution price comes from Kambi (app/kambi.py)
 store = Store()
 SYM = {0: "1", 1: "X", 2: "2"}
 RANK_OPTIONS = [k for k, _, _ in GOAL_MARKETS]
@@ -51,6 +77,52 @@ def page(request, **kw):
            "w": 0.5}
     ctx.update(kw)
     return templates.TemplateResponse(request, "index.html", ctx)
+
+
+def _client(request):
+    return request.client.host if request.client else "?"
+
+
+def _login_page(request, *, error=None, next_url="/", username="", status_code=200):
+    return templates.TemplateResponse(request, "login.html", {
+        "error": error, "next": safe_next(next_url), "username": username,
+        "configured": auth.configured}, status_code=status_code)
+
+
+@app.get("/healthz", response_class=PlainTextResponse)
+def healthz():
+    return "ok"
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_form(request: Request, next: str = "/"):
+    if auth.valid(request.cookies.get(COOKIE)):
+        return RedirectResponse(safe_next(next), status_code=303)
+    return _login_page(request, next_url=next)
+
+
+@app.post("/login", response_class=HTMLResponse)
+def login(request: Request, username: str = Form(""), password: str = Form(""), next: str = Form("/")):
+    addr = _client(request)
+    wait = auth.locked_for(addr)
+    if wait:
+        return _login_page(request, next_url=next, username=username, status_code=429,
+                           error=f"Too many failed attempts. Try again in {wait // 60 + 1} min.")
+    if not auth.check(username, password, addr):
+        error = ("Login is not set up on this server. Run `python -m app.auth` and add the lines to .env."
+                 if not auth.configured else "Wrong username or password.")
+        return _login_page(request, next_url=next, username=username, error=error, status_code=401)
+    resp = RedirectResponse(safe_next(next), status_code=303)
+    resp.set_cookie(COOKIE, auth.issue(), max_age=auth.max_age, httponly=True,
+                    samesite="lax", secure=COOKIE_SECURE, path="/")
+    return resp
+
+
+@app.post("/logout")
+def logout():
+    resp = RedirectResponse("/login", status_code=303)
+    resp.delete_cookie(COOKIE, path="/")
+    return resp
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -116,7 +188,7 @@ def backtest(request: Request, league: str):
 
 @app.get("/fixtures", response_class=HTMLResponse)
 def fixtures(request: Request, date: str = ""):
-    """Fetch a day's fixtures from API-Football and map them to the CSV model."""
+    """Fetch a day's fixtures from Kambi and map them to the CSV model."""
     day = date or datetime.now().strftime("%Y-%m-%d")
     items, error, catalog = [], None, engine.catalog()
     try:
@@ -298,6 +370,7 @@ def top_picks(request: Request, date: str = "", max_n: int = 40,
         "min_fair": min_fair, "min_edge": min_edge, "min_price": min_price,
         "bankroll": bankroll, "rank_by": rank_by,
         "scenarios": stake_scenarios(rows, bankroll),
+        "sharp_available": provider.sharp_available,
         "errors": errors, "unpriced": unpriced, "available": len(candidates)})
 
 
